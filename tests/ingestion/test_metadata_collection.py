@@ -125,6 +125,21 @@ class TestOpenAlexMetadataParser:
         assert_valid_metadata(result)
         assert result == _expected("openalex_expected.json")
 
+    def test_orcid_is_stored_without_url_prefix(self):
+        # Author.orcid is a 19-char column; OpenAlex returns full URLs.
+        doc = {
+            "authorships": [
+                {"raw_author_name": "A", "author": {"orcid": "https://orcid.org/0000-0001-7572-3092"}},
+                {"raw_author_name": "B", "author": {"orcid": None}},
+                {"raw_author_name": "C", "author": None},
+            ]
+        }
+        assert self.parser._get_authors(doc) == [
+            {"name": "A", "orcid": "0000-0001-7572-3092"},
+            {"name": "B", "orcid": None},
+            {"name": "C", "orcid": None},
+        ]
+
     @pytest.mark.vcr
     def test_unknown_doi(self):
         assert self.parser.get_metadata(TARGET_DOI["fake"])["found"] is False
