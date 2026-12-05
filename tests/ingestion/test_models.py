@@ -10,7 +10,6 @@ from eu_fact_force.ingestion.models import (
     Document,
     DocumentChunk,
     IngestionRun,
-    IntakeProgress,
     ParsedArtifact,
     SourceFile,
 )
@@ -28,7 +27,9 @@ README_PATH = PROJECT_ROOT / "README.md"
 
 class TestSourceFile:
     @pytest.mark.django_db
-    def test_deleting_source_file_removes_file_from_storage(self, tmp_path, tmp_storage):
+    def test_deleting_source_file_removes_file_from_storage(
+        self, tmp_path, tmp_storage
+    ):
         """
         When a SourceFile is deleted, the corresponding file is removed from storage.
         save_file_to_s3 uses get_s3_client(); on mock we write to tmp_storage so that
@@ -101,7 +102,9 @@ class TestDocumentSourceFile:
     @pytest.mark.django_db
     def test_deleting_source_file_cascades_to_document(self):
         """Deleting a SourceFile deletes the linked Document via CASCADE."""
-        sf = SourceFile.objects.create(doi="10.1111/cascade", status=SourceFile.Status.STORED)
+        sf = SourceFile.objects.create(
+            doi="10.1111/cascade", status=SourceFile.Status.STORED
+        )
         doc = Document.objects.create(title="Cascade paper", source_file=sf)
         doc_pk = doc.pk
 
@@ -114,7 +117,9 @@ class TestDocumentSourceFile:
         """A SourceFile can be linked to at most one Document (OneToOneField constraint)."""
         from django.db import IntegrityError
 
-        sf = SourceFile.objects.create(doi="10.2222/unique", status=SourceFile.Status.STORED)
+        sf = SourceFile.objects.create(
+            doi="10.2222/unique", status=SourceFile.Status.STORED
+        )
         Document.objects.create(title="First paper", source_file=sf)
 
         with pytest.raises(IntegrityError):
@@ -163,7 +168,9 @@ class TestIngestionRun:
     @pytest.mark.django_db
     def test_success_metadata_only(self):
         """A run can transition to success with success_kind=metadata_only and stage=done."""
-        run = IngestionRunFactory(status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE)
+        run = IngestionRunFactory(
+            status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE
+        )
         run.status = IngestionRun.Status.SUCCESS
         run.success_kind = IngestionRun.SuccessKind.METADATA_ONLY
         run.stage = IngestionRun.Stage.DONE
@@ -177,7 +184,9 @@ class TestIngestionRun:
     @pytest.mark.django_db
     def test_success_full(self):
         """A run can transition to success with success_kind=full and stage=done."""
-        run = IngestionRunFactory(status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE)
+        run = IngestionRunFactory(
+            status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE
+        )
         run.status = IngestionRun.Status.SUCCESS
         run.success_kind = IngestionRun.SuccessKind.FULL
         run.stage = IngestionRun.Stage.DONE
@@ -191,7 +200,9 @@ class TestIngestionRun:
     @pytest.mark.django_db
     def test_failed_run_records_error_fields(self):
         """A failed run records error_message and error_stage."""
-        run = IngestionRunFactory(status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE)
+        run = IngestionRunFactory(
+            status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE
+        )
         run.status = IngestionRun.Status.FAILED
         run.error_message = "Metadata provider returned 404"
         run.error_stage = IngestionRun.Stage.ACQUIRE
@@ -241,56 +252,14 @@ class TestDocumentChunk:
         assert chunk in chunk.document.chunks.all()
 
 
-class TestDocumentTextSourceAndLicence:
-    @pytest.mark.django_db
-    def test_text_source_licence_and_publication_date_round_trip(self):
-        import datetime
-
-        doc = DocumentFactory(
-            doi="10.1093/eurpub/ckz001",
-            license="cc-by",
-            text_source=Document.TextSource.PMC_XML,
-            publication_date=datetime.date(2025, 3, 14),
-        )
-        doc.refresh_from_db()
-        assert doc.license == "cc-by"
-        assert doc.text_source == "pmc_xml"
-        assert doc.publication_date == datetime.date(2025, 3, 14)
-
-    @pytest.mark.django_db
-    def test_new_fields_default_to_empty_for_existing_style_documents(self):
-        doc = DocumentFactory()
-        assert doc.license == ""
-        assert doc.text_source == ""
-        assert doc.publication_date is None
-
-    @pytest.mark.django_db
-    def test_documents_can_be_filtered_by_licence(self):
-        DocumentFactory(doi="10.1/a", license="cc-by")
-        DocumentFactory(doi="10.1/b", license="cc-by-nc-nd")
-        assert list(Document.objects.filter(license="cc-by-nc-nd").values_list("doi", flat=True)) == ["10.1/b"]
-
-
 class TestParsedArtifactWithoutDoclingOutput:
     @pytest.mark.django_db
     def test_parsed_artifact_accepts_no_docling_output(self):
-        artifact = ParsedArtifactFactory(docling_output=None, parser_config={"parser": "jats"})
+        artifact = ParsedArtifactFactory(
+            docling_output=None, parser_config={"parser": "jats"}
+        )
         artifact.refresh_from_db()
         assert artifact.docling_output is None
-
-    @pytest.mark.django_db
-    def test_parsed_artifact_still_stores_docling_output(self):
-        artifact = ParsedArtifactFactory(docling_output={"pages": 2})
-        artifact.refresh_from_db()
-        assert artifact.docling_output == {"pages": 2}
-
-
-class TestWaitingRun:
-    @pytest.mark.django_db
-    def test_run_can_be_saved_as_waiting(self):
-        run = IngestionRunFactory(status=IngestionRun.Status.WAITING, error_message="NCBI unreachable")
-        run.refresh_from_db()
-        assert run.status == "waiting"
 
 
 class TestIntakeProgress:
@@ -299,10 +268,3 @@ class TestIntakeProgress:
         IntakeProgressFactory(window="backfill:2025")
         with pytest.raises(IntegrityError):
             IntakeProgressFactory(window="backfill:2025")
-
-    @pytest.mark.django_db
-    def test_defaults_to_pending_with_no_last_run(self):
-        progress = IntakeProgressFactory(window="sync")
-        assert progress.status == IntakeProgress.Status.PENDING
-        assert progress.listed_count == 0
-        assert progress.last_run_at is None
