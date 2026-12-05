@@ -3,7 +3,7 @@ import logging
 
 from django.core.management.base import BaseCommand, CommandError
 
-from eu_fact_force.ingestion.services import DuplicateDOIError, ingest_by_doi
+from eu_fact_force.ingestion.services import DuplicateDOIError, IngestionInProgressError, ingest_by_doi
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +70,7 @@ class Command(BaseCommand):
     def _run_ingestion(self, to_ingest: list, skipped_no_doi: int) -> None:
         ingested = 0
         duplicates = 0
+        in_progress = 0
         errors = 0
 
         for doi, pdf_url in to_ingest:
@@ -80,6 +81,9 @@ class Command(BaseCommand):
             except DuplicateDOIError:
                 duplicates += 1
                 self.stderr.write(f"Duplicate (already in DB): {doi}")
+            except IngestionInProgressError:
+                in_progress += 1
+                self.stderr.write(f"In progress (another process is ingesting it): {doi}")
             except Exception as exc:
                 errors += 1
                 self.stderr.write(f"Error ingesting '{doi}': {exc}")
@@ -87,6 +91,6 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"Done. ingested={ingested} duplicates={duplicates} errors={errors} skipped_no_doi={skipped_no_doi}"
+                f"Done. ingested={ingested} duplicates={duplicates} in_progress={in_progress} errors={errors} skipped_no_doi={skipped_no_doi}"
             )
         )

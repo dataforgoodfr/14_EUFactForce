@@ -8,11 +8,14 @@ import os
 from pathlib import Path
 
 import requests
+from django.db import transaction
 
 from eu_fact_force.ingestion.data_collection.collector import fetch_all
 from eu_fact_force.ingestion.data_collection.parsers import PARSERS
 from eu_fact_force.ingestion.data_collection.parsers.base import doi_to_id
 from eu_fact_force.ingestion.embedding import add_embeddings
+from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
+from eu_fact_force.ingestion.locks import IngestionInProgressError, doi_lock  # noqa: F401  (re-exported for callers)
 from eu_fact_force.ingestion.models import (
     Author,
     Document,
@@ -47,25 +50,18 @@ def ingest_by_doi(doi: str, pdf_url: str | None = None) -> IngestionRun:
     Ingest a document by DOI. Fetches metadata and attempts to download the PDF.
     Falls back to metadata-only if no PDF can be retrieved.
 
-    Raises DuplicateDOIError if the DOI already exists.
+    Raises DuplicateDOIError if the DOI was already ingested (its latest run succeeded).
+    Raises IngestionInProgressError if another process is working on it right now.
+    A DOI whose latest run failed, is waiting, or was abandoned is retried.
     """
-    if Document.objects.filter(doi=doi).exists():
-        raise DuplicateDOIError(f"DOI '{doi}' is already ingested.")
-
-    document = Document.objects.create(doi=doi, title="")
-    run = IngestionRun.start(
-        document=document,
-        input_type=IngestionRun.InputType.DOI,
-        input_identifier=doi,
-        pipeline_version=PIPELINE_VERSION,
-    )
-
-    try:
-        pdf_path = _download_pdf(doi, pdf_url)
-        return _run_pipeline(doi, pdf_path, document, run)
-    except Exception as exc:
-        _record_failure(run, exc)
-        raise
+    with doi_lock(doi):
+        document, run = _begin_attempt(doi, IngestionRun.InputType.DOI, doi)
+        try:
+            pdf_path = _download_pdf(doi, pdf_url)
+            return _run_pipeline(doi, pdf_path, document, run)
+        except Exception as exc:
+            _record_failure(run, exc)
+            raise
 
 
 def ingest_by_pdf(pdf_path: Path) -> IngestionRun:
@@ -74,28 +70,69 @@ def ingest_by_pdf(pdf_path: Path) -> IngestionRun:
     then fetches metadata and stores/parses the file directly without downloading.
 
     Raises NoDOIFoundError if no DOI can be extracted from the PDF.
-    Raises DuplicateDOIError if the extracted DOI already exists.
+    Raises DuplicateDOIError if the extracted DOI was already ingested, and
+    IngestionInProgressError if another process is working on it right now.
     """
     doi = extract_doi_from_pdf(extract_text_by_blocks(pdf_path.read_bytes()))
     if doi is None:
         raise NoDOIFoundError(f"Could not extract a DOI from '{pdf_path.name}'.")
 
-    if Document.objects.filter(doi=doi).exists():
-        raise DuplicateDOIError(f"DOI '{doi}' is already ingested.")
+    with doi_lock(doi):
+        document, run = _begin_attempt(doi, IngestionRun.InputType.PDF_UPLOAD, str(pdf_path))
+        try:
+            return _run_pipeline(doi, pdf_path, document, run)
+        except Exception as exc:
+            _record_failure(run, exc)
+            raise
 
-    document = Document.objects.create(doi=doi, title="")
-    run = IngestionRun.start(
-        document=document,
-        input_type=IngestionRun.InputType.PDF_UPLOAD,
-        input_identifier=str(pdf_path),
-        pipeline_version=PIPELINE_VERSION,
-    )
 
-    try:
-        return _run_pipeline(doi, pdf_path, document, run)
-    except Exception as exc:
-        _record_failure(run, exc)
-        raise
+def _begin_attempt(doi: str, input_type: str, input_identifier: str) -> tuple[Document, IngestionRun]:
+    """Create or reuse the Document for this DOI and start a new run on it.
+
+    "Already ingested" means the latest run succeeded. A document with no run history
+    predates run tracking and is also left alone. A failed, waiting or abandoned
+    attempt is retried on the same Document, since the DOI is unique.
+    The caller must hold the DOI lock, so a run still marked running is abandoned.
+    """
+    with transaction.atomic():
+        document = Document.objects.filter(doi__iexact=doi).first()
+        if document is None:
+            document = Document.objects.create(doi=doi, title="")
+        else:
+            latest = document.ingestion_runs.order_by("-created_at", "-id").first()
+            if latest is None or latest.status == IngestionRun.Status.SUCCESS:
+                raise DuplicateDOIError(f"DOI '{doi}' is already ingested.")
+            if latest.status == IngestionRun.Status.RUNNING:
+                _mark_abandoned(latest)
+            _reset_document(document)
+        run = IngestionRun.start(
+            document=document,
+            input_type=input_type,
+            input_identifier=input_identifier,
+            pipeline_version=PIPELINE_VERSION,
+        )
+    return document, run
+
+
+def _mark_abandoned(run: IngestionRun) -> None:
+    run.status = IngestionRun.Status.FAILED
+    run.error_stage = run.stage
+    run.error_message = "Abandoned: the process working on this run stopped before it finished."
+    run.save(update_fields=["status", "error_stage", "error_message"])
+
+
+def _reset_document(document: Document) -> None:
+    """Remove what a failed attempt left behind; older runs stay as history."""
+    DocumentChunk.objects.filter(document=document).delete()
+    ParsedArtifact.objects.filter(document=document).delete()
+    document.authors.clear()
+    old_source_file = document.source_file
+    document.source_file = None
+    document.text_source = ""
+    document.license = ""
+    document.save(update_fields=["source_file", "text_source", "license"])
+    if old_source_file is not None:
+        old_source_file.delete()
 
 
 def _run_pipeline(
@@ -122,7 +159,8 @@ def _run_pipeline(
 
 
 def _record_failure(run: IngestionRun, exc: Exception) -> None:
-    run.status = IngestionRun.Status.FAILED
+    unreachable = isinstance(exc, SourceUnavailableError)
+    run.status = IngestionRun.Status.WAITING if unreachable else IngestionRun.Status.FAILED
     run.error_stage = run.stage
     run.error_message = str(exc)
     run.save(update_fields=["status", "error_stage", "error_message"])
