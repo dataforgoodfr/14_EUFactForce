@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pmc-articleset xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:ali="http://www.niso.org/schemas/ali/1.0/">
+<article article-type="research-article">
+<front>
+<article-meta>
+<title-group><article-title>Synthetic study of <italic>widget</italic> uptake</article-title></title-group>
+<permissions>
+<license><ali:license_ref>https://creativecommons.org/licenses/by/4.0/</ali:license_ref><license-p>Open access.</license-p></license>
+</permissions>
+<abstract><p>Abstract sentence one with <bold>bold</bold> text.</p></abstract>
+</article-meta>
+</front>
+<body>
+<sec><title>Introduction</title>
+<p>Intro paragraph with a citation<xref ref-type="bibr" rid="b1">1</xref> and x<sup>2</sup>.</p>
+</sec>
+<sec><title>Methods</title>
+<p>Methods paragraph.</p>
+<sec><title>Sampling</title><p>Nested sampling paragraph.</p></sec>
+</sec>
+<fig id="f1"><label>Figure 1</label><caption><p>Caption of the synthetic figure.</p></caption></fig>
+<table-wrap id="t1"><label>Table 1</label><caption><p>Caption of the synthetic table.</p></caption>
+<table><tbody><tr><td>CELLSECRET</td><td>42</td></tr></tbody></table></table-wrap>
+</body>
+<back>
+<ref-list><ref id="b1"><mixed-citation>REFERENCESECRET Someone 2001.</mixed-citation></ref></ref-list>
+</back>
+</article>
+</pmc-articleset>
