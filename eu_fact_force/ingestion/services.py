@@ -6,14 +6,21 @@ import hashlib
 import logging
 import os
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 import requests
+from defusedxml.common import DefusedXmlException
 from django.db import transaction
 
 from eu_fact_force.ingestion.data_collection.collector import fetch_all
 from eu_fact_force.ingestion.data_collection.parsers import PARSERS
 from eu_fact_force.ingestion.data_collection.parsers.base import doi_to_id
+from eu_fact_force.ingestion.chunking import split_into_paragraph_chunks
 from eu_fact_force.ingestion.embedding import add_embeddings
+from eu_fact_force.ingestion.intake.jats import JatsText, jats_to_text
+from eu_fact_force.ingestion.intake.ncbi_pmc import fetch_pmc_article
+from eu_fact_force.ingestion.intake.open_access_pdf import download_open_access_pdf
+from eu_fact_force.ingestion.intake.openalex_listing import EjphWork
 from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
 from eu_fact_force.ingestion.locks import IngestionInProgressError, doi_lock  # noqa: F401  (re-exported for callers)
 from eu_fact_force.ingestion.models import (
@@ -136,26 +143,112 @@ def _reset_document(document: Document) -> None:
 
 
 def _run_pipeline(
-    doi: str, pdf_path: Path | None, document: Document, run: IngestionRun
+    doi: str,
+    pdf_path: Path | None,
+    document: Document,
+    run: IngestionRun,
+    metadata: dict | None = None,
 ) -> IngestionRun:
-    metadata = _acquire_metadata(doi, document, run)
+    metadata = _acquire_metadata(doi, document, run, metadata)
+    return _complete_from_pdf(doi, pdf_path, document, run, metadata)
 
+
+def _complete_from_pdf(
+    doi: str, pdf_path: Path | None, document: Document, run: IngestionRun, metadata: dict
+) -> IngestionRun:
     if pdf_path is None:
-        run.status = IngestionRun.Status.SUCCESS
-        run.success_kind = IngestionRun.SuccessKind.METADATA_ONLY
-        run.stage = IngestionRun.Stage.DONE
-        run.save(update_fields=["status", "success_kind", "stage"])
-        return run
+        return _finish(run, IngestionRun.SuccessKind.METADATA_ONLY)
 
     source_file = _store_source_file(doi, pdf_path, document, run)
+    document.text_source = Document.TextSource.PDF
+    document.save(update_fields=["text_source"])
     parse_result = _parse_artifact(document, source_file, metadata, run)
     _chunk_and_embed(document, parse_result["chunks"], run)
+    return _finish(run, IngestionRun.SuccessKind.FULL)
 
+
+def _finish(run: IngestionRun, success_kind: str) -> IngestionRun:
     run.status = IngestionRun.Status.SUCCESS
-    run.success_kind = IngestionRun.SuccessKind.FULL
+    run.success_kind = success_kind
     run.stage = IngestionRun.Stage.DONE
     run.save(update_fields=["status", "success_kind", "stage"])
     return run
+
+
+def ingest_listed_work(work: EjphWork) -> IngestionRun:
+    """
+    Ingest one article from an OpenAlex listing. Metadata comes from the listing, never
+    from ``fetch_all``, so a source outage cannot be hidden. Text comes first from the
+    PubMed Central copy, else from the listed open-access PDF, else the article is
+    metadata-only. A source that is down leaves the run ``waiting`` (the error is re-raised).
+
+    Raises DuplicateDOIError and IngestionInProgressError like ``ingest_by_doi``.
+    """
+    with doi_lock(work.doi):
+        document, run = _begin_attempt(work.doi, IngestionRun.InputType.DOI, work.doi)
+        try:
+            return _run_listed_pipeline(work, document, run)
+        except Exception as exc:
+            _record_failure(run, exc)
+            raise
+
+
+def _run_listed_pipeline(work: EjphWork, document: Document, run: IngestionRun) -> IngestionRun:
+    metadata = _acquire_metadata(work.doi, document, run, work.metadata)
+    document.publication_date = work.publication_date
+    document.license = work.license
+    document.save(update_fields=["publication_date", "license"])
+
+    text = _fetch_structured_text(work.pmcid)
+    if text is not None:
+        return _complete_from_text(work, document, run, metadata, text)
+    return _complete_from_pdf(work.doi, _download_listed_pdf(work), document, run, metadata)
+
+
+def _fetch_structured_text(pmcid: str | None) -> JatsText | None:
+    """The article's text from NCBI, or None when there is no usable copy (try the next source)."""
+    if not pmcid:
+        return None
+    try:
+        xml = fetch_pmc_article(pmcid)
+    except ValueError as exc:
+        logging.warning("No usable PubMed Central record for %s: %s", pmcid, exc)
+        return None
+    try:
+        parsed = jats_to_text(xml)
+    except (ParseError, DefusedXmlException) as exc:
+        logging.warning("Could not convert the PubMed Central XML for %s: %s", pmcid, exc)
+        return None
+    return parsed if parsed.has_body else None
+
+
+def _complete_from_text(
+    work: EjphWork, document: Document, run: IngestionRun, metadata: dict, text: JatsText
+) -> IngestionRun:
+    run.stage = IngestionRun.Stage.PARSE
+    run.save(update_fields=["stage"])
+    ParsedArtifact.objects.create(
+        document=document,
+        docling_output=None,
+        postprocessed_text=text.text,
+        metadata_extracted=metadata,
+        parser_config={"parser": "jats", "source": "ncbi-pmc-efetch", "pmcid": work.pmcid},
+    )
+    document.text_source = Document.TextSource.PMC_XML
+    document.license = document.license or text.license
+    document.save(update_fields=["text_source", "license"])
+    _chunk_and_embed(document, split_into_paragraph_chunks(text.text), run)
+    return _finish(run, IngestionRun.SuccessKind.FULL)
+
+
+def _download_listed_pdf(work: EjphWork) -> Path | None:
+    """The listed open-access PDF, fetched from exactly that URL; None when absent or refused."""
+    if not work.pdf_url:
+        return None
+    pdf_dir = Path(__file__).parents[2] / "data" / "data_collection" / "pdf"
+    os.makedirs(pdf_dir, exist_ok=True)
+    output_path = pdf_dir / f"{doi_to_id(work.doi)}.pdf"
+    return output_path if download_open_access_pdf(work.pdf_url, output_path) else None
 
 
 def _record_failure(run: IngestionRun, exc: Exception) -> None:
@@ -166,8 +259,11 @@ def _record_failure(run: IngestionRun, exc: Exception) -> None:
     run.save(update_fields=["status", "error_stage", "error_message"])
 
 
-def _acquire_metadata(doi: str, document: Document, run: IngestionRun) -> dict:
-    metadata = fetch_all(doi)
+def _acquire_metadata(
+    doi: str, document: Document, run: IngestionRun, metadata: dict | None = None
+) -> dict:
+    if metadata is None:
+        metadata = fetch_all(doi)
     keywords = metadata.get("keywords", [])
     document.title = metadata.get("title") or ""
     document.keywords = keywords if isinstance(keywords, list) else []
