@@ -197,7 +197,8 @@ def _run_listed_pipeline(work: EjphWork, document: Document, run: IngestionRun) 
     metadata = _acquire_metadata(work.doi, document, run, work.metadata)
     document.publication_date = work.publication_date
     document.license = work.license
-    document.save(update_fields=["publication_date", "license"])
+    document.external_ids = {**document.external_ids, "intake": "ejph"}
+    document.save(update_fields=["publication_date", "license", "external_ids"])
 
     text = _fetch_structured_text(work.pmcid)
     if text is not None:
