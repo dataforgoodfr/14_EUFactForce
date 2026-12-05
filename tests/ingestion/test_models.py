@@ -6,8 +6,21 @@ from unittest.mock import patch
 import pytest
 from django.db import IntegrityError
 
-from eu_fact_force.ingestion.models import Document, DocumentChunk, IngestionRun, ParsedArtifact, SourceFile
-from tests.factories import DocumentChunkFactory, DocumentFactory, IngestionRunFactory, ParsedArtifactFactory
+from eu_fact_force.ingestion.models import (
+    Document,
+    DocumentChunk,
+    IngestionRun,
+    IntakeProgress,
+    ParsedArtifact,
+    SourceFile,
+)
+from tests.factories import (
+    DocumentChunkFactory,
+    DocumentFactory,
+    IngestionRunFactory,
+    IntakeProgressFactory,
+    ParsedArtifactFactory,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 README_PATH = PROJECT_ROOT / "README.md"
@@ -226,3 +239,70 @@ class TestDocumentChunk:
         chunk = DocumentChunkFactory()
         assert chunk.document is not None
         assert chunk in chunk.document.chunks.all()
+
+
+class TestDocumentTextSourceAndLicence:
+    @pytest.mark.django_db
+    def test_text_source_licence_and_publication_date_round_trip(self):
+        import datetime
+
+        doc = DocumentFactory(
+            doi="10.1093/eurpub/ckz001",
+            license="cc-by",
+            text_source=Document.TextSource.PMC_XML,
+            publication_date=datetime.date(2025, 3, 14),
+        )
+        doc.refresh_from_db()
+        assert doc.license == "cc-by"
+        assert doc.text_source == "pmc_xml"
+        assert doc.publication_date == datetime.date(2025, 3, 14)
+
+    @pytest.mark.django_db
+    def test_new_fields_default_to_empty_for_existing_style_documents(self):
+        doc = DocumentFactory()
+        assert doc.license == ""
+        assert doc.text_source == ""
+        assert doc.publication_date is None
+
+    @pytest.mark.django_db
+    def test_documents_can_be_filtered_by_licence(self):
+        DocumentFactory(doi="10.1/a", license="cc-by")
+        DocumentFactory(doi="10.1/b", license="cc-by-nc-nd")
+        assert list(Document.objects.filter(license="cc-by-nc-nd").values_list("doi", flat=True)) == ["10.1/b"]
+
+
+class TestParsedArtifactWithoutDoclingOutput:
+    @pytest.mark.django_db
+    def test_parsed_artifact_accepts_no_docling_output(self):
+        artifact = ParsedArtifactFactory(docling_output=None, parser_config={"parser": "jats"})
+        artifact.refresh_from_db()
+        assert artifact.docling_output is None
+
+    @pytest.mark.django_db
+    def test_parsed_artifact_still_stores_docling_output(self):
+        artifact = ParsedArtifactFactory(docling_output={"pages": 2})
+        artifact.refresh_from_db()
+        assert artifact.docling_output == {"pages": 2}
+
+
+class TestWaitingRun:
+    @pytest.mark.django_db
+    def test_run_can_be_saved_as_waiting(self):
+        run = IngestionRunFactory(status=IngestionRun.Status.WAITING, error_message="NCBI unreachable")
+        run.refresh_from_db()
+        assert run.status == "waiting"
+
+
+class TestIntakeProgress:
+    @pytest.mark.django_db
+    def test_window_is_unique(self):
+        IntakeProgressFactory(window="backfill:2025")
+        with pytest.raises(IntegrityError):
+            IntakeProgressFactory(window="backfill:2025")
+
+    @pytest.mark.django_db
+    def test_defaults_to_pending_with_no_last_run(self):
+        progress = IntakeProgressFactory(window="sync")
+        assert progress.status == IntakeProgress.Status.PENDING
+        assert progress.listed_count == 0
+        assert progress.last_run_at is None

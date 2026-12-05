@@ -11,6 +11,7 @@ from eu_fact_force.ingestion.models import (
     Document,
     DocumentChunk,
     IngestionRun,
+    IntakeProgress,
     ParsedArtifact,
     SourceFile,
 )
@@ -83,3 +84,10 @@ class DocumentChunkFactory(DjangoModelFactory):
     order = factory.Sequence(lambda n: n)
     content = factory.Sequence(lambda n: f"Paragraphe {n + 1}")
     embedding = factory.LazyFunction(_random_embedding_vector)
+
+
+class IntakeProgressFactory(DjangoModelFactory):
+    class Meta:
+        model = IntakeProgress
+
+    window = factory.Sequence(lambda n: f"backfill:{2000 + n}")
