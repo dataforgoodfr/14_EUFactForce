@@ -39,6 +39,7 @@ SELECT_FIELDS = ",".join(
 )
 
 logger = logging.getLogger(__name__)
+_CONFERENCE_ABSTRACT_DOI = re.compile(r"\.\d+$")
 _PMCID = re.compile(r"(?:PMC)?(\d+)/?$", re.IGNORECASE)
 _parser = OpenAlexMetadataParser()
 
@@ -59,6 +60,7 @@ class EjphWork:
 class ListingResult:
     works: list[EjphWork] = field(default_factory=list)
     skipped_no_doi: int = 0
+    skipped_conference_abstracts: int = 0
 
 
 def _pmcid(raw: dict) -> str | None:
@@ -159,6 +161,10 @@ def list_ejph_works(start: date, end: date, *, session=None) -> ListingResult:
             doi = (raw.get("doi") or "").removeprefix("https://doi.org/").lower()
             if not doi:
                 result.skipped_no_doi += 1
+                continue
+            if _CONFERENCE_ABSTRACT_DOI.search(doi):
+                # Supplement abstracts are typed "article" but carry a dotted number (ckae144.263).
+                result.skipped_conference_abstracts += 1
                 continue
             if doi in seen:
                 continue

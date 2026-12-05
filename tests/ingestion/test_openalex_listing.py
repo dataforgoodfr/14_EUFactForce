@@ -254,3 +254,19 @@ def test_closed_access_work_is_not_returned():
 def test_pmcid_is_read_from_the_shape_openalex_actually_returns(value, expected):
     session = single_page(_work("10.1/x", ids={"pmcid": value} if value else {}))
     assert list_ejph_works(*YEAR, session=session).works[0].pmcid == expected
+
+
+def test_covers_r2_conference_abstracts_are_skipped_and_counted():
+    session = single_page(
+        _work("10.1093/eurpub/ckae144.263", "2024-10-10"),
+        _work("10.1093/eurpub/ckae144.1", "2024-10-10"),
+        _work("10.1093/eurpub/ckae052", "2024-03-01"),
+    )
+    result = list_ejph_works(*YEAR, session=session)
+    assert [w.doi for w in result.works] == ["10.1093/eurpub/ckae052"]
+    assert result.skipped_conference_abstracts == 2
+
+
+def test_a_doi_with_a_dot_inside_the_name_is_not_mistaken_for_an_abstract():
+    session = single_page(_work("10.1093/eurpub/ck.ae052a", "2024-03-01"))
+    assert len(list_ejph_works(*YEAR, session=session).works) == 1
