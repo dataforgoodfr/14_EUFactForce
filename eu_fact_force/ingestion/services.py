@@ -22,7 +22,8 @@ from eu_fact_force.ingestion.intake.ncbi_pmc import fetch_pmc_article
 from eu_fact_force.ingestion.intake.open_access_pdf import download_open_access_pdf
 from eu_fact_force.ingestion.intake.openalex_listing import EjphWork
 from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
-from eu_fact_force.ingestion.locks import IngestionInProgressError, doi_lock  # noqa: F401  (re-exported for callers)
+from eu_fact_force.ingestion.locks import IngestionInProgressError  # noqa: F401  (re-exported for callers)
+from eu_fact_force.ingestion.locks import doi_lock
 from eu_fact_force.ingestion.models import (
     Author,
     Document,
@@ -106,7 +107,7 @@ def _begin_attempt(doi: str, input_type: str, input_identifier: str) -> tuple[Do
         if document is None:
             document = Document.objects.create(doi=doi, title="")
         else:
-            latest = document.ingestion_runs.order_by("-created_at", "-id").first()
+            latest = document.latest_run()
             if latest is None or latest.status == IngestionRun.Status.SUCCESS:
                 raise DuplicateDOIError(f"DOI '{doi}' is already ingested.")
             if latest.status == IngestionRun.Status.RUNNING:
@@ -125,7 +126,7 @@ def _mark_abandoned(run: IngestionRun) -> None:
     run.status = IngestionRun.Status.FAILED
     run.error_stage = run.stage
     run.error_message = "Abandoned: the process working on this run stopped before it finished."
-    run.save(update_fields=["status", "error_stage", "error_message"])
+    run.save(update_fields=["status", "error_stage", "error_message", "updated_at"])
 
 
 def _reset_document(document: Document) -> None:
@@ -147,9 +148,8 @@ def _run_pipeline(
     pdf_path: Path | None,
     document: Document,
     run: IngestionRun,
-    metadata: dict | None = None,
 ) -> IngestionRun:
-    metadata = _acquire_metadata(doi, document, run, metadata)
+    metadata = _acquire_metadata(doi, document, run)
     return _complete_from_pdf(doi, pdf_path, document, run, metadata)
 
 
@@ -257,7 +257,7 @@ def _record_failure(run: IngestionRun, exc: Exception) -> None:
     run.status = IngestionRun.Status.WAITING if unreachable else IngestionRun.Status.FAILED
     run.error_stage = run.stage
     run.error_message = str(exc)
-    run.save(update_fields=["status", "error_stage", "error_message"])
+    run.save(update_fields=["status", "error_stage", "error_message", "updated_at"])
 
 
 def _acquire_metadata(

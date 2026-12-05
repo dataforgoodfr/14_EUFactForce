@@ -36,6 +36,7 @@ def _work(n: int, year: int = 2025, month: int = 6, **overrides) -> EjphWork:
 @pytest.fixture(autouse=True)
 def no_cooldown(monkeypatch):
     monkeypatch.setattr(ejph, "WAITING_COOLDOWN", timedelta(0))
+    monkeypatch.setattr(ejph, "FAILED_COOLDOWN", timedelta(0))
 
 
 @pytest.fixture
@@ -206,11 +207,13 @@ def test_an_article_is_not_ingested_twice_within_one_pass(network):
     _add(network, _work(1))
     doc = DocumentFactory(doi=_work(1).doi, publication_date=date(2025, 6, 1))
     IngestionRunFactory(document=doc, status=IngestionRun.Status.WAITING, input_identifier=_work(1).doi)
+    network["pmc"].side_effect = SourceUnavailableError("NCBI unreachable")
 
     with patch.object(ejph, "ingest_listed_work", wraps=ejph.ingest_listed_work) as spy:
-        ejph.backfill(_budget(), today=TODAY, floor_year=2025)
+        report = ejph.backfill(_budget(), today=TODAY, floor_year=2025)
 
     assert spy.call_count == 1
+    assert report.waiting == 1
 
 
 @pytest.mark.django_db
@@ -326,3 +329,122 @@ def test_waiting_outcomes_do_not_use_up_the_article_budget(network):
     assert report.waiting == 1 and report.full_text == 1
     assert Document.objects.filter(doi="10.1093/eurpub/w2025-2").exists()
     assert not Document.objects.filter(doi="10.1093/eurpub/w2025-1").exists()
+
+
+@pytest.mark.django_db
+def test_a_capped_failed_article_is_still_retried_but_only_once_a_day(network, monkeypatch):
+    work = _work(1)
+    _add(network, work)
+    doc = DocumentFactory(doi=work.doi, publication_date=work.publication_date)
+    for _ in range(ejph.FAILED_RUN_CAP):
+        IngestionRunFactory(document=doc, status=IngestionRun.Status.FAILED, input_identifier=work.doi)
+
+    monkeypatch.setattr(ejph, "FAILED_COOLDOWN", timedelta(hours=24))
+    with patch.object(ejph, "ingest_listed_work", wraps=ejph.ingest_listed_work) as spy:
+        ejph.backfill(_budget(), today=TODAY, floor_year=2025)
+    assert spy.call_count == 0
+
+    monkeypatch.setattr(ejph, "FAILED_COOLDOWN", timedelta(0))
+    report = ejph.backfill(_budget(), today=TODAY, floor_year=2025)
+    assert report.full_text == 1
+
+
+@pytest.mark.django_db
+def test_an_article_that_failed_fewer_than_the_cap_is_retried_without_resting(network, monkeypatch):
+    work = _work(1)
+    _add(network, work)
+    doc = DocumentFactory(doi=work.doi, publication_date=work.publication_date)
+    IngestionRunFactory(document=doc, status=IngestionRun.Status.FAILED, input_identifier=work.doi)
+
+    monkeypatch.setattr(ejph, "FAILED_COOLDOWN", timedelta(hours=24))
+    report = ejph.backfill(_budget(), today=TODAY, floor_year=2025)
+
+    assert report.full_text == 1
+
+
+@pytest.mark.django_db
+def test_capped_failed_articles_do_not_starve_new_ones_under_a_small_budget(network, monkeypatch):
+    poison = [_work(n) for n in (10, 11, 12)]
+    new = _work(1)
+    _add(network, new, *poison)
+    for work in poison:
+        doc = DocumentFactory(doi=work.doi, publication_date=work.publication_date)
+        for _ in range(ejph.FAILED_RUN_CAP):
+            IngestionRunFactory(document=doc, status=IngestionRun.Status.FAILED, input_identifier=work.doi)
+
+    monkeypatch.setattr(ejph, "FAILED_COOLDOWN", timedelta(hours=24))
+    report = ejph.backfill(_budget(1), today=TODAY, floor_year=2025)
+
+    assert report.full_text == 1
+    assert Document.objects.get(doi=new.doi).latest_run().status == IngestionRun.Status.SUCCESS
+
+
+@pytest.mark.django_db
+def test_covers_r12_a_source_outage_ends_the_pass_after_a_few_articles_not_hundreds(network):
+    _add(network, *[_work(n) for n in range(1, 13)])
+    network["pmc"].side_effect = SourceUnavailableError("NCBI unreachable")
+
+    report = ejph.backfill(_budget(), today=TODAY, floor_year=2025)
+
+    assert report.source_unavailable is True
+    assert report.waiting == ejph.OUTAGE_BREAKER
+    assert network["pmc"].call_count == ejph.OUTAGE_BREAKER
+    assert IntakeProgress.objects.get(window="backfill:2025").status == IntakeProgress.Status.PENDING
+
+
+@pytest.mark.django_db
+def test_isolated_unreachable_articles_do_not_trip_the_outage_breaker(network):
+    _add(network, *[_work(n) for n in range(1, 13)])
+    calls = {"n": 0}
+
+    def flaky(pmcid):
+        calls["n"] += 1
+        if calls["n"] % 3 == 0:
+            raise SourceUnavailableError("one slow host")
+        return JATS_FULL
+
+    network["pmc"].side_effect = flaky
+    report = ejph.backfill(_budget(), today=TODAY, floor_year=2025)
+
+    assert report.source_unavailable is False
+    assert report.waiting == 4 and report.full_text == 8
+
+
+def test_budget_stops_on_time_as_well_as_on_count(monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(ejph.time, "monotonic", lambda: clock["now"])
+    budget = ejph.Budget(max_seconds=60)
+    assert budget.exhausted is False
+    clock["now"] = 159.9
+    assert budget.exhausted is False
+    clock["now"] = 160.0
+    assert budget.exhausted is True
+
+
+@pytest.mark.django_db
+def test_a_backfill_stops_when_its_time_budget_is_spent(network, monkeypatch):
+    _add(network, _work(1), _work(2), _work(3))
+    clock = {"now": 0.0}
+    monkeypatch.setattr(ejph.time, "monotonic", lambda: clock["now"])
+    real = ejph.ingest_listed_work
+
+    def slow(work):
+        clock["now"] += 40
+        return real(work)
+
+    with patch.object(ejph, "ingest_listed_work", side_effect=slow):
+        report = ejph.backfill(ejph.Budget(max_seconds=60), today=TODAY, floor_year=2025)
+
+    assert report.stopped_by_budget is True
+    assert report.full_text == 2
+
+
+@pytest.mark.django_db
+def test_sync_with_an_unreachable_listing_does_not_advance_its_start(network):
+    network["lister"].side_effect = SourceUnavailableError("OpenAlex returned HTTP 503")
+
+    report = ejph.sync(_budget(), today=TODAY)
+
+    assert report.source_unavailable is True
+    assert IntakeProgress.objects.get(window="sync").last_run_at is None
+

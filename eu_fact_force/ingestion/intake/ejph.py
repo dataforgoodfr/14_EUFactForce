@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 FAILED_RUN_CAP = 3
 WAITING_COOLDOWN = timedelta(hours=6)
+FAILED_COOLDOWN = timedelta(hours=24)  # for articles that already failed FAILED_RUN_CAP times
+OUTAGE_BREAKER = 5  # consecutive unreachable-source outcomes that end a pass
 SYNC_FIRST_WINDOW_DAYS = 60
 SYNC_OVERLAP_DAYS = 14
 BACKFILL_FLOOR_YEAR = 1991
@@ -41,7 +43,7 @@ class Budget:
 
     max_articles: int | None = None
     max_seconds: float | None = None
-    _started: float = field(default_factory=time.monotonic)
+    _started: float = field(default_factory=lambda: time.monotonic())
     _used: int = 0
 
     @property
@@ -63,35 +65,48 @@ class PassReport:
     in_progress: int = 0
     stopped_by_budget: bool = False
     source_unavailable: bool = False
+    consecutive_waiting: int = 0
     seen: set = field(default_factory=set)
 
-    def attempted(self) -> int:
-        return self.full_text + self.metadata_only + self.waiting + self.failed + self.in_progress
+
+_STATE_BY_STATUS = {
+    IngestionRun.Status.WAITING: WAITING,
+    IngestionRun.Status.FAILED: FAILED,
+    IngestionRun.Status.RUNNING: RUNNING,
+}
+
+
+def _assess(doi: str) -> tuple[str, IngestionRun | None]:
+    """An article's state and latest run (a document with no runs is legacy data: done)."""
+    document = Document.objects.filter(doi__iexact=doi).first()
+    if document is None:
+        return NEW, None
+    latest = document.latest_run()
+    if latest is None or latest.status == IngestionRun.Status.SUCCESS:
+        return DONE, latest
+    return _STATE_BY_STATUS[latest.status], latest
 
 
 def article_state(doi: str) -> str:
-    """Where an article stands, from its latest run (a document with no runs is legacy data: done)."""
-    document = Document.objects.filter(doi__iexact=doi).first()
-    if document is None:
-        return NEW
-    latest = document.ingestion_runs.order_by("-created_at", "-id").first()
-    if latest is None or latest.status == IngestionRun.Status.SUCCESS:
-        return DONE
-    return {
-        IngestionRun.Status.WAITING: WAITING,
-        IngestionRun.Status.FAILED: FAILED,
-        IngestionRun.Status.RUNNING: RUNNING,
-    }[latest.status]
+    return _assess(doi)[0]
 
 
-def _waiting_cooling_off(doi: str) -> bool:
-    """True when the article's latest run is waiting and was tried too recently to retry."""
-    latest = (
-        IngestionRun.objects.filter(document__doi__iexact=doi).order_by("-created_at", "-id").first()
-    )
-    if latest is None or latest.status != IngestionRun.Status.WAITING:
+def _cooling_off(doi: str, state: str, latest: IngestionRun | None) -> bool:
+    """True when the article was tried too recently to retry.
+
+    A waiting article rests for WAITING_COOLDOWN. An article that already failed
+    FAILED_RUN_CAP times is still retried (R10) but only once per FAILED_COOLDOWN, so a
+    few broken articles cannot use up every pass.
+    """
+    if latest is None:
         return False
-    return datetime.now(timezone.utc) - latest.updated_at < WAITING_COOLDOWN
+    if state == WAITING:
+        cooldown = WAITING_COOLDOWN
+    elif state == FAILED and _failed_run_count(doi) >= FAILED_RUN_CAP:
+        cooldown = FAILED_COOLDOWN
+    else:
+        return False
+    return datetime.now(timezone.utc) - latest.updated_at < cooldown
 
 
 def _failed_run_count(doi: str) -> int:
@@ -119,11 +134,14 @@ def _attempt(work: EjphWork, report: PassReport) -> bool:
     except SourceUnavailableError as exc:
         logger.warning("Waiting on a source for %s: %s", work.doi, exc)
         report.waiting += 1
+        report.consecutive_waiting += 1
         return False
     except Exception:
         logger.exception("Ingestion failed for %s", work.doi)
         report.failed += 1
+        report.consecutive_waiting = 0
         return True
+    report.consecutive_waiting = 0
     if run.success_kind == IngestionRun.SuccessKind.FULL:
         report.full_text += 1
     else:
@@ -134,24 +152,30 @@ def _attempt(work: EjphWork, report: PassReport) -> bool:
 def _process(works: list[EjphWork], budget: Budget, report: PassReport) -> bool:
     """Ingest what is not done, waiting first, then failed, then new, newest first.
 
-    A waiting article is skipped while it is still cooling off. A waiting outcome does not
-    use up the article budget, so articles stuck on a slow source cannot starve the rest.
-    Returns False when the budget stopped the pass before every article was attempted.
+    An article is skipped while it is still cooling off. A waiting outcome does not use up
+    the article budget, so articles stuck on a slow source cannot starve the rest; instead
+    OUTAGE_BREAKER unreachable outcomes in a row end the pass (the source is down).
+    Returns False when the pass stopped before every article was attempted.
     """
+    assessed = {w.doi: _assess(w.doi) for w in works if w.doi.lower() not in report.seen}
     pending = [
         w
         for w in works
-        if w.doi.lower() not in report.seen
-        and article_state(w.doi) != DONE
-        and not _waiting_cooling_off(w.doi)
+        if w.doi in assessed
+        and assessed[w.doi][0] != DONE
+        and not _cooling_off(w.doi, *assessed[w.doi])
     ]
-    pending.sort(key=lambda w: (_PRIORITY[article_state(w.doi)], -w.publication_date.toordinal()))
+    pending.sort(key=lambda w: (_PRIORITY[assessed[w.doi][0]], -w.publication_date.toordinal()))
     for work in pending:
         if budget.exhausted:
             report.stopped_by_budget = True
             return False
         if _attempt(work, report):
             budget.consume()
+        if report.consecutive_waiting >= OUTAGE_BREAKER:
+            logger.warning("Stopping the pass after %s unreachable-source outcomes in a row.", OUTAGE_BREAKER)
+            report.source_unavailable = True
+            return False
     return True
 
 
@@ -173,7 +197,7 @@ def _retry_outstanding(budget: Budget, report: PassReport) -> None:
     outstanding = Document.objects.filter(publication_date__isnull=False).filter(
         Q(ingestion_runs__status=IngestionRun.Status.WAITING) | Q(ingestion_runs__status=IngestionRun.Status.FAILED)
     )
-    years = sorted({d.publication_date.year for d in outstanding.distinct()}, reverse=True)
+    years = sorted(set(outstanding.order_by().values_list("publication_date__year", flat=True)), reverse=True)
     for year in years:
         if budget.exhausted:
             report.stopped_by_budget = True

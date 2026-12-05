@@ -4,7 +4,7 @@ from pathlib import Path
 
 import requests
 
-from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
+from eu_fact_force.ingestion.intake.errors import SourceUnavailableError, raise_if_unavailable
 
 TIMEOUT = 30
 
@@ -17,8 +17,7 @@ def download_open_access_pdf(url: str, output_path: Path, *, session=None) -> bo
         raise SourceUnavailableError(f"{url} unreachable: {exc}") from exc
 
     status = response.status_code
-    if status == 429 or status >= 500:
-        raise SourceUnavailableError(f"{url} returned HTTP {status}")
+    raise_if_unavailable(url, status)
     if status >= 400 or not response.content.startswith(b"%PDF"):
         return False
     output_path.write_bytes(response.content)

@@ -5,7 +5,7 @@ import time
 import requests
 
 from eu_fact_force.ingestion.intake.config import TOOL_NAME, contact_email
-from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
+from eu_fact_force.ingestion.intake.errors import SourceUnavailableError, raise_if_unavailable
 
 EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 MIN_INTERVAL = 0.35
@@ -42,8 +42,7 @@ def fetch_pmc_article(pmcid: str, *, session=None) -> str:
         raise SourceUnavailableError(f"NCBI unreachable: {exc}") from exc
 
     status = response.status_code
-    if status == 429 or status >= 500:
-        raise SourceUnavailableError(f"NCBI returned HTTP {status}")
+    raise_if_unavailable("NCBI", status)
     if status >= 400:
         raise ValueError(f"NCBI returned HTTP {status} for PMC{params['id']}")
     return response.text

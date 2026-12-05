@@ -21,7 +21,9 @@ from eu_fact_force.ingestion.models import (
 from eu_fact_force.ingestion.services import (
     DuplicateDOIError,
     IngestionInProgressError,
+    NoDOIFoundError,
     ingest_by_doi,
+    ingest_by_pdf,
 )
 from tests.factories import DocumentFactory, IngestionRunFactory
 
@@ -239,7 +241,7 @@ def test_retry_resets_text_source_and_licence(pipeline):
 
 
 @pytest.mark.django_db
-def test_web_form_reports_in_progress_instead_of_a_generic_error():
+def test_web_form_shows_the_in_progress_message():
     with patch(
         "eu_fact_force.ingestion.views.ingest_by_doi",
         side_effect=IngestionInProgressError("DOI '10.1234/x' is being ingested right now."),
@@ -247,3 +249,63 @@ def test_web_form_reports_in_progress_instead_of_a_generic_error():
         response = views.ingest(RequestFactory().post("/ingestion/ingest/", {"doi": "10.1234/x"}))
     assert response.status_code == 200
     assert b"being ingested right now" in response.content
+
+
+@pytest.mark.django_db
+def test_a_failed_run_records_when_it_failed_so_the_cool_off_counts_from_the_failure(pipeline):
+    pipeline["fetch"].side_effect = RuntimeError("API timeout")
+    with pytest.raises(RuntimeError):
+        ingest_by_doi("10.1234/stamped")
+    run = IngestionRun.objects.get(document__doi="10.1234/stamped")
+    assert run.updated_at > run.created_at
+
+
+@pytest.fixture
+def pdf_pipeline(pipeline, tmp_path):
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    with (
+        patch("eu_fact_force.ingestion.services.extract_text_by_blocks", return_value="text"),
+        patch("eu_fact_force.ingestion.services.extract_doi_from_pdf", return_value="10.1234/from-pdf") as doi,
+    ):
+        yield {"pdf": pdf, "doi": doi, **pipeline}
+
+
+@pytest.mark.django_db
+def test_ingest_by_pdf_records_a_pdf_upload_run(pdf_pipeline):
+    run = ingest_by_pdf(pdf_pipeline["pdf"])
+    assert run.status == IngestionRun.Status.SUCCESS
+    assert run.input_type == IngestionRun.InputType.PDF_UPLOAD
+    assert run.document.doi == "10.1234/from-pdf"
+
+
+@pytest.mark.django_db
+def test_ingest_by_pdf_twice_is_a_duplicate(pdf_pipeline):
+    ingest_by_pdf(pdf_pipeline["pdf"])
+    with pytest.raises(DuplicateDOIError):
+        ingest_by_pdf(pdf_pipeline["pdf"])
+
+
+@pytest.mark.django_db
+def test_ingest_by_pdf_retries_a_failed_attempt_on_the_same_document(pdf_pipeline):
+    pdf_pipeline["embed"].side_effect = RuntimeError("embedding failed")
+    with pytest.raises(RuntimeError):
+        ingest_by_pdf(pdf_pipeline["pdf"])
+    first = Document.objects.get(doi="10.1234/from-pdf")
+
+    pdf_pipeline["embed"].side_effect = None
+    run = ingest_by_pdf(pdf_pipeline["pdf"])
+
+    assert run.document_id == first.pk
+    assert run.status == IngestionRun.Status.SUCCESS
+    assert IngestionRun.objects.filter(document=first).count() == 2
+    assert ParsedArtifact.objects.filter(document=first).count() == 1
+
+
+@pytest.mark.django_db
+def test_ingest_by_pdf_without_a_doi_raises(pdf_pipeline):
+    pdf_pipeline["doi"].return_value = None
+    with pytest.raises(NoDOIFoundError):
+        ingest_by_pdf(pdf_pipeline["pdf"])
+    assert not Document.objects.exists()
+

@@ -181,6 +181,10 @@ class Document(TimeStampedModel):
             )
         ]
 
+    def latest_run(self) -> "IngestionRun | None":
+        """The most recent ingestion attempt, or None for a document with no run history."""
+        return self.ingestion_runs.order_by("-created_at", "-id").first()
+
     def __str__(self):
         if len(self.title) > self._TITLE_DISPLAY_LENGTH:
             return self.title[:self._TITLE_DISPLAY_LENGTH] + "..."

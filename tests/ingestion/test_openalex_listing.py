@@ -270,3 +270,48 @@ def test_covers_r2_conference_abstracts_are_skipped_and_counted():
 def test_a_doi_with_a_dot_inside_the_name_is_not_mistaken_for_an_abstract():
     session = single_page(_work("10.1093/eurpub/ck.ae052a", "2024-03-01"))
     assert len(list_ejph_works(*YEAR, session=session).works) == 1
+
+
+@pytest.mark.parametrize(
+    "doi",
+    ["10.1093/eurpub/13.4.299", "10.1093/eurpub/9.3.188", "10.1093/eurpub/13.2.105"],
+)
+def test_legacy_volume_issue_page_dois_are_real_articles_not_abstracts(doi):
+    result = list_ejph_works(*YEAR, session=single_page(_work(doi, "2024-05-01")))
+    assert [w.doi for w in result.works] == [doi]
+    assert result.skipped_conference_abstracts == 0
+
+
+def test_older_supplement_abstracts_are_skipped():
+    session = single_page(_work("10.1093/eurpub/13.suppl_1.45", "2024-05-01"))
+    result = list_ejph_works(*YEAR, session=session)
+    assert result.works == []
+    assert result.skipped_conference_abstracts == 1
+
+
+def test_a_work_without_a_publication_date_is_skipped_and_counted_not_fatal():
+    undated = _work("10.1/undated", "2024-05-01")
+    undated["publication_date"] = None
+
+    class OnePage(FakeSession):
+        def get(self, url, params=None, timeout=None, **kwargs):
+            self.calls.append({"params": dict(params)})
+            return FakeResponse({"results": [undated, _work("10.1/ok", "2024-05-02")], "meta": {"count": 2}})
+
+    result = list_ejph_works(*YEAR, session=OnePage())
+    assert [w.doi for w in result.works] == ["10.1/ok"]
+    assert result.skipped_no_date == 1
+
+
+def test_an_unreadable_response_is_a_source_outage_not_a_crash():
+    class Garbled(FakeResponse):
+        def json(self):
+            raise ValueError("not json")
+
+    class Session(FakeSession):
+        def get(self, url, params=None, timeout=None, **kwargs):
+            return Garbled(status=200)
+
+    with pytest.raises(SourceUnavailableError):
+        list_ejph_works(*YEAR, session=Session())
+

@@ -11,7 +11,7 @@ from eu_fact_force.ingestion.data_collection.parsers.openalex import (
     OpenAlexMetadataParser,
 )
 from eu_fact_force.ingestion.intake.config import TOOL_NAME, contact_email
-from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
+from eu_fact_force.ingestion.intake.errors import SourceUnavailableError, raise_if_unavailable
 
 WORKS_URL = "https://api.openalex.org/works"
 EJPH_ISSNS = "1101-1262|1464-360X"
@@ -39,7 +39,8 @@ SELECT_FIELDS = ",".join(
 )
 
 logger = logging.getLogger(__name__)
-_CONFERENCE_ABSTRACT_DOI = re.compile(r"\.\d+$")
+# Supplement abstracts: modern ckXXXX.NNN, or older NN.suppl_N.NN. Legacy articles (13.4.299) are real.
+_CONFERENCE_ABSTRACT_DOI = re.compile(r"/(?:ck[a-z0-9]+\.\d+|\d+\.suppl_[^/]*)$", re.IGNORECASE)
 _PMCID = re.compile(r"(?:PMC)?(\d+)/?$", re.IGNORECASE)
 _parser = OpenAlexMetadataParser()
 
@@ -61,6 +62,7 @@ class ListingResult:
     works: list[EjphWork] = field(default_factory=list)
     skipped_no_doi: int = 0
     skipped_conference_abstracts: int = 0
+    skipped_no_date: int = 0
 
 
 def _pmcid(raw: dict) -> str | None:
@@ -122,11 +124,13 @@ def _fetch_page(session, params: dict) -> dict:
     except (requests.Timeout, requests.ConnectionError) as exc:
         raise SourceUnavailableError(f"OpenAlex unreachable: {exc}") from exc
     status = response.status_code
-    if status == 429 or status >= 500:
-        raise SourceUnavailableError(f"OpenAlex returned HTTP {status}")
+    raise_if_unavailable("OpenAlex", status)
     if status >= 400:
         raise ValueError(f"OpenAlex rejected the listing request: HTTP {status}")
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise SourceUnavailableError("OpenAlex returned an unreadable response") from exc
 
 
 def list_ejph_works(start: date, end: date, *, session=None) -> ListingResult:
@@ -165,6 +169,9 @@ def list_ejph_works(start: date, end: date, *, session=None) -> ListingResult:
             if _CONFERENCE_ABSTRACT_DOI.search(doi):
                 # Supplement abstracts are typed "article" but carry a dotted number (ckae144.263).
                 result.skipped_conference_abstracts += 1
+                continue
+            if not raw.get("publication_date"):
+                result.skipped_no_date += 1
                 continue
             if doi in seen:
                 continue
