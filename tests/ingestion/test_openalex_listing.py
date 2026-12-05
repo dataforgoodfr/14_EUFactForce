@@ -25,7 +25,7 @@ def _work(doi="10.1093/eurpub/ckae001", pub="2024-03-01", **overrides):
             },
             {"raw_author_name": "Bob", "author": {}},
         ],
-        "ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567"},
+        "ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/1234567"},
         "open_access": {"is_oa": True},
         "primary_location": {
             "landing_page_url": "https://academic.oup.com/eurpub/article/1",
@@ -55,7 +55,7 @@ class FakeResponse:
 
 
 class FakeSession:
-    """Serves hand-written pages keyed by cursor; honours the date filter like OpenAlex."""
+    """Serves hand-written pages keyed by page number; honours the date filter like OpenAlex."""
 
     def __init__(self, pages=None, error=None, status=200):
         self.pages = pages or {}
@@ -69,16 +69,16 @@ class FakeSession:
             raise self.error
         if self.status != 200:
             return FakeResponse(status=self.status)
-        results, next_cursor = self.pages[params["cursor"]]
+        results = self.pages.get(params["page"], [])
         flt = dict(p.split(":", 1) for p in params["filter"].split(","))
         start = flt["from_publication_date"]
         end = flt["to_publication_date"]
         kept = [w for w in results if start <= w["publication_date"] <= end]
-        return FakeResponse({"results": kept, "meta": {"next_cursor": next_cursor}})
+        return FakeResponse({"results": kept, "meta": {"count": len(kept)}})
 
 
 def single_page(*works):
-    return FakeSession({"*": (list(works), None)})
+    return FakeSession({1: list(works)})
 
 
 YEAR = (date(2024, 1, 1), date(2024, 12, 31))
@@ -96,16 +96,34 @@ def test_year_window_returns_only_works_inside_newest_first():
     assert result.works[0].publication_date == date(2024, 11, 1)
 
 
-def test_multi_page_result_consumed_via_cursor_without_repeats():
+def test_multi_page_result_is_consumed_by_page_number_without_repeats(monkeypatch):
+    monkeypatch.setattr("eu_fact_force.ingestion.intake.openalex_listing.PAGE_SIZE", 2)
     session = FakeSession(
         {
-            "*": ([_work("10.1/a", "2024-05-01"), _work("10.1/b", "2024-04-01")], "c2"),
-            "c2": ([_work("10.1/c", "2024-03-01")], None),
+            1: [_work("10.1/a", "2024-05-01"), _work("10.1/b", "2024-04-01")],
+            2: [_work("10.1/b", "2024-04-01"), _work("10.1/c", "2024-03-01")],
+            3: [_work("10.1/d", "2024-02-01")],
         }
     )
     result = list_ejph_works(*YEAR, session=session)
-    assert [w.doi for w in result.works] == ["10.1/a", "10.1/b", "10.1/c"]
-    assert [c["params"]["cursor"] for c in session.calls] == ["*", "c2"]
+    assert [w.doi for w in result.works] == ["10.1/a", "10.1/b", "10.1/c", "10.1/d"]
+    assert [c["params"]["page"] for c in session.calls] == [1, 2, 3]
+
+
+def test_listing_never_sends_a_cursor_because_cursor_paging_needs_an_api_key(monkeypatch):
+    monkeypatch.setattr("eu_fact_force.ingestion.intake.openalex_listing.PAGE_SIZE", 1)
+    session = FakeSession({1: [_work("10.1/a", "2024-05-01")], 2: [_work("10.1/b", "2024-04-01")], 3: []})
+    list_ejph_works(*YEAR, session=session)
+    assert all("cursor" not in call["params"] for call in session.calls)
+
+
+def test_listing_stops_at_the_page_number_paging_limit(monkeypatch):
+    monkeypatch.setattr("eu_fact_force.ingestion.intake.openalex_listing.PAGE_SIZE", 1)
+    monkeypatch.setattr("eu_fact_force.ingestion.intake.openalex_listing.MAX_RESULTS", 2)
+    session = FakeSession({n: [_work(f"10.1/w{n}", "2024-05-01")] for n in range(1, 10)})
+    result = list_ejph_works(*YEAR, session=session)
+    assert len(result.works) == 2
+    assert len(session.calls) == 2
 
 
 def test_work_without_doi_is_skipped_and_counted():
@@ -220,3 +238,19 @@ def test_closed_access_work_is_not_returned():
     closed = _work("10.1/closed", open_access={"is_oa": False})
     result = list_ejph_works(*YEAR, session=single_page(closed, _work("10.1/open")))
     assert [w.doi for w in result.works] == ["10.1/open"]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("https://www.ncbi.nlm.nih.gov/pmc/articles/11967861", "PMC11967861"),
+        ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11967861", "PMC11967861"),
+        ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11967861/", "PMC11967861"),
+        ("PMC42", "PMC42"),
+        ("", None),
+        ("https://www.ncbi.nlm.nih.gov/pmc/", None),
+    ],
+)
+def test_pmcid_is_read_from_the_shape_openalex_actually_returns(value, expected):
+    session = single_page(_work("10.1/x", ids={"pmcid": value} if value else {}))
+    assert list_ejph_works(*YEAR, session=session).works[0].pmcid == expected

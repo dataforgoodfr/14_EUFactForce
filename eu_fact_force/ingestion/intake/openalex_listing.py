@@ -1,5 +1,6 @@
 """List the open-access EJPH research articles of a date window from OpenAlex."""
 
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -16,6 +17,7 @@ WORKS_URL = "https://api.openalex.org/works"
 EJPH_ISSNS = "1101-1262|1464-360X"
 TIMEOUT_SECONDS = 30
 PAGE_SIZE = 200
+MAX_RESULTS = 10_000  # OpenAlex's limit for page-number paging; cursor paging needs an API key
 SELECT_FIELDS = ",".join(
     [
         "id",
@@ -36,7 +38,8 @@ SELECT_FIELDS = ",".join(
     ]
 )
 
-_PMCID = re.compile(r"PMC\d+", re.IGNORECASE)
+logger = logging.getLogger(__name__)
+_PMCID = re.compile(r"(?:PMC)?(\d+)/?$", re.IGNORECASE)
 _parser = OpenAlexMetadataParser()
 
 
@@ -59,8 +62,9 @@ class ListingResult:
 
 
 def _pmcid(raw: dict) -> str | None:
+    """OpenAlex gives ``https://www.ncbi.nlm.nih.gov/pmc/articles/<digits>`` (no PMC prefix); also accept PMC<digits>."""
     match = _PMCID.search((raw.get("ids") or {}).get("pmcid") or "")
-    return match.group(0).upper() if match else None
+    return f"PMC{match.group(1)}" if match else None
 
 
 def _pdf_url(raw: dict) -> str | None:
@@ -139,16 +143,17 @@ def list_ejph_works(start: date, end: date, *, session=None) -> ListingResult:
         "per-page": PAGE_SIZE,
         "select": SELECT_FIELDS,
         "sort": "publication_date:desc",
-        "cursor": "*",
+        "page": 1,
     }
     if email := contact_email():
         params["mailto"] = email
 
     result = ListingResult()
     seen: set[str] = set()
-    while params["cursor"]:
+    while True:
         payload = _fetch_page(session, params)
-        for raw in payload.get("results", []):
+        page_results = payload.get("results", [])
+        for raw in page_results:
             if not (raw.get("open_access") or {}).get("is_oa"):
                 continue
             doi = (raw.get("doi") or "").removeprefix("https://doi.org/").lower()
@@ -159,6 +164,11 @@ def list_ejph_works(start: date, end: date, *, session=None) -> ListingResult:
                 continue
             seen.add(doi)
             result.works.append(_to_work(raw, doi))
-        params["cursor"] = (payload.get("meta") or {}).get("next_cursor")
+        if len(page_results) < PAGE_SIZE:
+            break
+        if params["page"] * PAGE_SIZE >= MAX_RESULTS:
+            logger.warning("OpenAlex listing cut at %s results for %s to %s", MAX_RESULTS, start, end)
+            break
+        params["page"] += 1
     result.works.sort(key=lambda w: w.publication_date, reverse=True)
     return result
