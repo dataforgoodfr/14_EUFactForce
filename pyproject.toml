@@ -27,6 +27,7 @@ dependencies = [
     "arxiv>=2.4.1",
     "structlog>=25.5.0",
     "whitenoise>=6.12.0",
+    "defusedxml>=0.7.1",
 ]
 
 [tool.pytest.ini_options]

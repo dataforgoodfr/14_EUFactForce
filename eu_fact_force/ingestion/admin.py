@@ -5,7 +5,14 @@ See the pages on <url>/admin
 
 from django.contrib import admin
 
-from .models import Document, DocumentChunk, IngestionRun, ParsedArtifact, SourceFile
+from .models import (
+    Document,
+    DocumentChunk,
+    IngestionRun,
+    IntakeProgress,
+    ParsedArtifact,
+    SourceFile,
+)
 
 
 @admin.register(SourceFile)
@@ -17,7 +24,17 @@ class SourceFileAdmin(admin.ModelAdmin):
 
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ("id", "title", "doi", "source_file", "created_at")
+    list_display = (
+        "id",
+        "title",
+        "doi",
+        "text_source",
+        "license",
+        "publication_date",
+        "source_file",
+        "created_at",
+    )
+    list_filter = ("license", "text_source")
     search_fields = ("title", "doi")
     raw_id_fields = ("source_file",)
 
@@ -61,3 +78,9 @@ class DocumentChunkAdmin(admin.ModelAdmin):
         if len(content) > self._CONTENT_PREVIEW_LENGTH:
             return content[:self._CONTENT_PREVIEW_LENGTH] + "..."
         return content
+
+
+@admin.register(IntakeProgress)
+class IntakeProgressAdmin(admin.ModelAdmin):
+    list_display = ("window", "status", "listed_count", "last_run_at")
+    list_filter = ("status",)

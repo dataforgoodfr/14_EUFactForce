@@ -10,6 +10,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from eu_fact_force.ingestion.models import Document, IngestionRun
+from eu_fact_force.ingestion.services import IngestionInProgressError
 
 _FAKE_METADATA = {
     "found": True,
@@ -139,3 +140,20 @@ def test_seed_db_raises_on_missing_doi_column(tmp_path):
 
     with pytest.raises(CommandError, match="doi"):
         call_command("seed_db", csv=str(csv_file))
+
+
+@pytest.mark.django_db
+def test_seed_db_counts_in_progress_dois_separately(tmp_path):
+    csv_file = tmp_path / "dois.csv"
+    _write_csv([{"doi": "10.1234/busy"}], csv_file)
+
+    stdout, stderr = StringIO(), StringIO()
+    with patch(
+        "eu_fact_force.ingestion.management.commands.seed_db.ingest_by_doi",
+        side_effect=IngestionInProgressError("busy"),
+    ):
+        call_command("seed_db", csv=str(csv_file), stdout=stdout, stderr=stderr)
+
+    assert "in_progress=1" in stdout.getvalue()
+    assert "errors=0" in stdout.getvalue()
+    assert "In progress" in stderr.getvalue()

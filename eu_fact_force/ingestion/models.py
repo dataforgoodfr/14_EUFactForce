@@ -147,6 +147,27 @@ class Document(TimeStampedModel):
         related_name="documents",
     )
 
+    class TextSource(models.TextChoices):
+        PDF = "pdf", "PDF"
+        PMC_XML = "pmc_xml", "PubMed Central XML"
+
+    license = models.CharField(
+        max_length=128,
+        blank=True,
+        help_text="Licence the text is published under (e.g. cc-by), as reported by the source.",
+    )
+    text_source = models.CharField(
+        max_length=20,
+        choices=TextSource.choices,
+        blank=True,
+        help_text="Where the stored text came from; empty for metadata-only documents.",
+    )
+    publication_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Publication date, used to window the EJPH backfill and sync.",
+    )
+
     class Meta:
         app_label = "ingestion"
         verbose_name = "document"
@@ -159,6 +180,10 @@ class Document(TimeStampedModel):
                 name="unique_document_doi_when_nonempty",
             )
         ]
+
+    def latest_run(self) -> "IngestionRun | None":
+        """The most recent ingestion attempt, or None for a document with no run history."""
+        return self.ingestion_runs.order_by("-created_at", "-id").first()
 
     def __str__(self):
         if len(self.title) > self._TITLE_DISPLAY_LENGTH:
@@ -173,6 +198,7 @@ class IngestionRun(TimeStampedModel):
         RUNNING = "running", "Running"
         SUCCESS = "success", "Success"
         FAILED = "failed", "Failed"
+        WAITING = "waiting", "Waiting"
 
     class Stage(models.TextChoices):
         ACQUIRE = "acquire", "Acquire"
@@ -289,7 +315,9 @@ class ParsedArtifact(TimeStampedModel):
         related_name="parsed_artifact",
     )
     docling_output = models.JSONField(
-        help_text="Raw Docling JSON output.",
+        null=True,
+        blank=True,
+        help_text="Raw Docling JSON output; empty when the text came from structured XML.",
     )
     postprocessed_text = models.TextField(
         help_text="Text after postprocessing pipeline.",
@@ -342,3 +370,36 @@ class DocumentChunk(TimeStampedModel):
         if len(content) > self._CONTENT_DISPLAY_LENGTH:
             return content[:self._CONTENT_DISPLAY_LENGTH] + "..."
         return content
+
+
+class IntakeProgress(TimeStampedModel):
+    """Progress of the automatic EJPH intake, one row per window (a backfill year or the sync)."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        COMPLETE = "complete", "Complete"
+
+    window = models.CharField(
+        max_length=32,
+        unique=True,
+        help_text="'backfill:<year>' for a backfill year, 'sync' for the weekly sync.",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    listed_count = models.PositiveIntegerField(
+        default=0,
+        help_text="Articles the source listed for this window on the last pass.",
+    )
+    last_run_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "ingestion"
+        verbose_name = "intake progress"
+        verbose_name_plural = "intake progress"
+        ordering = ["window"]
+
+    def __str__(self):
+        return f"{self.window} ({self.status})"
