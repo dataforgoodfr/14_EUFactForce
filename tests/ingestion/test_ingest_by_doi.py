@@ -116,8 +116,9 @@ def test_duplicate_doi_returns_early():
 
 
 @pytest.mark.django_db
+@patch("eu_fact_force.ingestion.services._download_pdf", return_value=None)
 @patch("eu_fact_force.ingestion.services.fetch_all", side_effect=RuntimeError("API timeout"))
-def test_failure_mid_pipeline_records_error(mock_fetch):
+def test_failure_mid_pipeline_records_error(mock_fetch, mock_download):
     doi = "10.1234/fail-test"
 
     with pytest.raises(RuntimeError, match="API timeout"):

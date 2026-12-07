@@ -3,13 +3,17 @@
 import csv
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from eu_fact_force.ingestion.intake import ejph
+from eu_fact_force.ingestion.management.commands.seed_db import EJPH_SEED
 from eu_fact_force.ingestion.models import Document, IngestionRun
+from eu_fact_force.ingestion.services import IngestionInProgressError
 
 _FAKE_METADATA = {
     "found": True,
@@ -139,3 +143,40 @@ def test_seed_db_raises_on_missing_doi_column(tmp_path):
 
     with pytest.raises(CommandError, match="doi"):
         call_command("seed_db", csv=str(csv_file))
+
+
+@pytest.mark.django_db
+def test_seed_db_counts_in_progress_dois_separately(tmp_path):
+    csv_file = tmp_path / "dois.csv"
+    _write_csv([{"doi": "10.1234/busy"}], csv_file)
+
+    stdout, stderr = StringIO(), StringIO()
+    with patch(
+        "eu_fact_force.ingestion.management.commands.seed_db.ingest_by_doi",
+        side_effect=IngestionInProgressError("busy"),
+    ):
+        call_command("seed_db", csv=str(csv_file), stdout=stdout, stderr=stderr)
+
+    assert "in_progress=1" in stdout.getvalue()
+    assert "errors=0" in stdout.getvalue()
+    assert "In progress" in stderr.getvalue()
+
+
+@pytest.mark.django_db
+def test_bare_seed_db_loads_the_first_rows_of_the_ejph_list_and_skips_present_ones():
+    with open(EJPH_SEED, newline="", encoding="utf-8") as fh:
+        first, second = list(csv.DictReader(fh))[:2]
+    Document.objects.create(title="here", doi=first["doi"])
+    works = [SimpleNamespace(doi=first["doi"]), SimpleNamespace(doi=second["doi"])]
+
+    with (
+        patch.object(ejph, "list_ejph_works", return_value=works),
+        patch.object(ejph, "ingest_listed_work") as ingest,
+    ):
+        call_command("seed_db", limit=2, stdout=StringIO())
+    ingest.assert_called_once_with(works[1])
+
+    Document.objects.create(title="here too", doi=second["doi"])
+    with patch.object(ejph, "list_ejph_works") as listing:
+        call_command("seed_db", limit=2, stdout=StringIO())
+    listing.assert_not_called()

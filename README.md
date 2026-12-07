@@ -227,7 +227,16 @@ FLAG_RETRIEVE_DEFAULT_JSON=1
 
 ## Seeding the database
 
-The `seed_db` management command populates the database with scientific articles. It supports two input modes.
+The `seed_db` management command populates the database with scientific articles. It loads a fixed EJPH list by default, or the input you give it.
+
+**The EJPH seed list** (the default): 500 open-access articles listed in `data/seed/ejph.csv`.
+
+```bash
+uv run python manage.py seed_db              # all 500
+uv run python manage.py seed_db --limit 50   # the first 50 rows
+```
+
+Re-running is safe: articles already present are skipped. It needs OpenAlex and PubMed Central to be reachable.
 
 **From a CSV of DOIs** (fetches PDFs from the internet):
 
@@ -253,3 +262,28 @@ uv run python manage.py seed_db --zip archive.zip --dry-run
 ```
 
 Duplicate DOIs (already in the database or repeated in the input) are skipped and reported without causing the command to fail.
+
+## Ingesting EJPH articles automatically
+
+The `ingest_ejph` management command ingests the open-access research articles of the European Journal of Public Health (EJPH). Article lists come from OpenAlex and full text from NCBI's PubMed Central service, so no PDF is needed for most articles. Each run does a bounded amount of work and exits; progress is kept in the database, so a stopped run resumes where it stopped.
+
+```bash
+# Work through the publication years, newest first (stops after 20 articles or 30 minutes)
+uv run python manage.py ingest_ejph --backfill --max-articles 20 --max-minutes 30
+
+# Pick up articles published since the last sync
+uv run python manage.py ingest_ejph --sync
+
+# Progress per year, outcome counts and the 100-article milestone
+uv run python manage.py ingest_ejph --status
+```
+
+A source that is down leaves the affected articles `waiting`; the next run retries them first, then failed articles, then new ones. Articles with no usable full text are stored as metadata-only. Each article's licence is stored with it (filter by licence in the Django admin to list or remove a set).
+
+To run it unattended, schedule the two commands with your platform's scheduled-task feature, for example `--sync` weekly and `--backfill --max-minutes 30` daily until the backfill reports every year complete. Docker example: `docker compose exec app uv run --no-sync python manage.py ingest_ejph --sync`.
+
+Notes:
+
+- `CONTACT_EMAIL` is optional. When set, it is sent to NCBI and OpenAlex so they can contact you; nothing is sent when it is unset.
+- The intake locks each DOI with a Postgres advisory lock to avoid ingesting an article twice. This needs a direct database connection, not a transaction-level connection pooler.
+- Failed ingestions are retried automatically the next time the same DOI is submitted, from the seed command, the web form or the intake.
