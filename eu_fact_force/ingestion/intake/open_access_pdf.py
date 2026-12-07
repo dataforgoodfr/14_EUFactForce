@@ -4,7 +4,7 @@ from pathlib import Path
 
 import requests
 
-from eu_fact_force.ingestion.intake.errors import SourceUnavailableError, raise_if_unavailable
+from eu_fact_force.ingestion.intake.errors import NETWORK_ERRORS, SourceUnavailableError, raise_if_unavailable
 
 TIMEOUT = 30
 
@@ -13,7 +13,7 @@ def download_open_access_pdf(url: str, output_path: Path, *, session=None) -> bo
     """Write the PDF at ``url`` and return True; False when refused or not a PDF."""
     try:
         response = (session or requests).get(url, timeout=TIMEOUT)
-    except (requests.Timeout, requests.ConnectionError) as exc:
+    except NETWORK_ERRORS as exc:
         raise SourceUnavailableError(f"{url} unreachable: {exc}") from exc
 
     status = response.status_code

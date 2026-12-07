@@ -85,3 +85,12 @@ def test_consecutive_calls_are_spaced(monkeypatch):
     fetch_pmc_article("2", session=session)
     assert len(sleeps) == 1
     assert sleeps[0] == pytest.approx(0.35)
+
+
+def test_a_response_cut_halfway_counts_as_unavailable():
+    class Cut:
+        def get(self, *args, **kwargs):
+            raise requests.exceptions.ChunkedEncodingError("cut")
+
+    with pytest.raises(SourceUnavailableError):
+        fetch_pmc_article("PMC1", session=Cut())

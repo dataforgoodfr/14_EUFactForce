@@ -36,8 +36,6 @@ _PARSE_RESULT = {
 def _work(**overrides) -> EjphWork:
     fields = {
         "doi": "10.1093/eurpub/ckz001",
-        "title": "Listed EJPH study",
-        "authors": [{"name": "Alice Smith", "orcid": "0000-0001-7572-3092"}],
         "publication_date": date(2025, 3, 14),
         "pmcid": "PMC123456",
         "license": "cc-by",

@@ -64,12 +64,7 @@ class Command(BaseCommand):
         report = ejph.load_listed_dois(rows)
         if report.source_unavailable:
             self.stderr.write("A source was unreachable. Run the command again to load the rest.")
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"Done. full_text={report.full_text} metadata_only={report.metadata_only} "
-                f"waiting={report.waiting} failed={report.failed} in_progress={report.in_progress}"
-            )
-        )
+        self.stdout.write(self.style.SUCCESS(report.summary()))
 
     def _handle_csv(self, csv_path: str, dry_run: bool, limit: int | None) -> None:
         try:

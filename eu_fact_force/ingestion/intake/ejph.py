@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import OuterRef, Subquery
 
 from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
 from eu_fact_force.ingestion.intake.openalex_listing import EjphWork, list_ejph_works
@@ -67,6 +67,12 @@ class PassReport:
     source_unavailable: bool = False
     consecutive_waiting: int = 0
     seen: set = field(default_factory=set)
+
+    def summary(self) -> str:
+        return (
+            f"Done. full_text={self.full_text} metadata_only={self.metadata_only} "
+            f"waiting={self.waiting} failed={self.failed} in_progress={self.in_progress}"
+        )
 
 
 _STATE_BY_STATUS = {
@@ -185,17 +191,22 @@ def _progress(window: str) -> IntakeProgress:
 
 def _list_window(start: date, end: date, report: PassReport) -> list[EjphWork] | None:
     try:
-        return list_ejph_works(start, end).works
+        return list_ejph_works(start, end)
     except SourceUnavailableError as exc:
         logger.warning("OpenAlex is unreachable for %s to %s: %s", start, end, exc)
         report.source_unavailable = True
         return None
 
 
+def _with_latest_status(documents):
+    latest = IngestionRun.objects.filter(document=OuterRef("pk")).order_by("-created_at", "-id").values("status")[:1]
+    return documents.annotate(latest_status=Subquery(latest))
+
+
 def _retry_outstanding(budget: Budget, report: PassReport) -> None:
     """Retry articles whose latest run is waiting or failed, whatever year they fall in (R10)."""
-    outstanding = Document.objects.filter(publication_date__isnull=False).filter(
-        Q(ingestion_runs__status=IngestionRun.Status.WAITING) | Q(ingestion_runs__status=IngestionRun.Status.FAILED)
+    outstanding = _with_latest_status(Document.objects.filter(publication_date__isnull=False)).filter(
+        latest_status__in=[IngestionRun.Status.WAITING, IngestionRun.Status.FAILED]
     )
     years = sorted(set(outstanding.order_by().values_list("publication_date__year", flat=True)), reverse=True)
     for year in years:
@@ -227,7 +238,8 @@ def backfill(
     years = [year] if year else range(today.year, floor_year - 1, -1)
     for current in years:
         progress = _progress(f"backfill:{current}")
-        if progress.status == IntakeProgress.Status.COMPLETE and year is None:
+        year_over = current < today.year  # a running year keeps getting new articles
+        if year_over and progress.status == IntakeProgress.Status.COMPLETE and year is None:
             continue
         if budget.exhausted:
             report.stopped_by_budget = True
@@ -238,7 +250,9 @@ def backfill(
         finished = _process(works, budget, report)
         progress.listed_count = len(works)
         progress.last_run_at = datetime.now(timezone.utc)
-        if finished and all(_is_settled(w.doi) for w in works):
+        if not year_over:
+            progress.status = IntakeProgress.Status.PENDING
+        elif finished and all(_is_settled(w.doi) for w in works):
             progress.status = IntakeProgress.Status.COMPLETE
         progress.save()
         if not finished:
@@ -284,7 +298,7 @@ def load_listed_dois(rows: list[dict]) -> PassReport:
     for row in pending:
         work = works.get(row["doi"].lower())
         if work is None:
-            logger.warning("%s is no longer listed by OpenAlex.", row["doi"])
+            logger.warning("%s is no longer listed by OpenAlex (it may have been retracted).", row["doi"])
             report.failed += 1
             continue
         _attempt(work, report)
@@ -296,12 +310,7 @@ def load_listed_dois(rows: list[dict]) -> PassReport:
 
 def status_summary() -> dict:
     """Per-year progress and overall outcome counts for the intake's articles."""
-    latest = (
-        IngestionRun.objects.filter(document=OuterRef("pk"))
-        .order_by("-created_at", "-id")
-        .values("status")[:1]
-    )
-    documents = Document.objects.filter(external_ids__intake="ejph").annotate(latest_status=Subquery(latest))
+    documents = _with_latest_status(Document.objects.filter(external_ids__intake="ejph"))
 
     def outcome(document) -> str:
         if document.latest_status == IngestionRun.Status.SUCCESS:

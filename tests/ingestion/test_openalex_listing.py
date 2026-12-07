@@ -92,8 +92,8 @@ def test_year_window_returns_only_works_inside_newest_first():
         _work("10.1/c", "2024-06-15"),
     )
     result = list_ejph_works(*YEAR, session=session)
-    assert [w.doi for w in result.works] == ["10.1/b", "10.1/c", "10.1/a"]
-    assert result.works[0].publication_date == date(2024, 11, 1)
+    assert [w.doi for w in result] == ["10.1/b", "10.1/c", "10.1/a"]
+    assert result[0].publication_date == date(2024, 11, 1)
 
 
 def test_multi_page_result_is_consumed_by_page_number_without_repeats(monkeypatch):
@@ -106,7 +106,7 @@ def test_multi_page_result_is_consumed_by_page_number_without_repeats(monkeypatc
         }
     )
     result = list_ejph_works(*YEAR, session=session)
-    assert [w.doi for w in result.works] == ["10.1/a", "10.1/b", "10.1/c", "10.1/d"]
+    assert [w.doi for w in result] == ["10.1/a", "10.1/b", "10.1/c", "10.1/d"]
     assert [c["params"]["page"] for c in session.calls] == [1, 2, 3]
 
 
@@ -122,25 +122,24 @@ def test_listing_stops_at_the_page_number_paging_limit(monkeypatch):
     monkeypatch.setattr("eu_fact_force.ingestion.intake.openalex_listing.MAX_RESULTS", 2)
     session = FakeSession({n: [_work(f"10.1/w{n}", "2024-05-01")] for n in range(1, 10)})
     result = list_ejph_works(*YEAR, session=session)
-    assert len(result.works) == 2
+    assert len(result) == 2
     assert len(session.calls) == 2
 
 
-def test_work_without_doi_is_skipped_and_counted():
+def test_work_without_doi_is_skipped():
     result = list_ejph_works(*YEAR, session=single_page(_work(doi=None), _work()))
-    assert len(result.works) == 1
-    assert result.skipped_no_doi == 1
+    assert len(result) == 1
 
 
 def test_missing_pmcid_is_none_and_present_pmcid_normalised():
     session = single_page(_work("10.1/a", ids={}), _work("10.1/b"))
-    by_doi = {w.doi: w for w in list_ejph_works(*YEAR, session=session).works}
+    by_doi = {w.doi: w for w in list_ejph_works(*YEAR, session=session)}
     assert by_doi["10.1/a"].pmcid is None
     assert by_doi["10.1/b"].pmcid == "PMC1234567"
 
 
 def test_licence_and_pdf_url_extracted():
-    work = list_ejph_works(*YEAR, session=single_page(_work())).works[0]
+    work = list_ejph_works(*YEAR, session=single_page(_work()))[0]
     assert work.license == "cc-by-nc"
     assert work.pdf_url == "https://example.org/a.pdf"
 
@@ -150,21 +149,21 @@ def test_no_licence_is_empty_and_pdf_falls_back_to_locations():
         best_oa_location={"license": None, "pdf_url": None},
         locations=[{"pdf_url": None}, {"pdf_url": "https://example.org/b.pdf"}],
     )
-    work = list_ejph_works(*YEAR, session=single_page(raw)).works[0]
+    work = list_ejph_works(*YEAR, session=single_page(raw))[0]
     assert work.license == ""
     assert work.pdf_url == "https://example.org/b.pdf"
 
 
 def test_orcid_urls_are_stripped():
-    work = list_ejph_works(*YEAR, session=single_page(_work())).works[0]
-    assert work.authors == [
+    work = list_ejph_works(*YEAR, session=single_page(_work()))[0]
+    assert work.metadata["authors"] == [
         {"name": "Ada Lovelace", "orcid": "0000-0002-1825-0097"},
         {"name": "Bob", "orcid": None},
     ]
 
 
 def test_metadata_has_pipeline_shape():
-    work = list_ejph_works(*YEAR, session=single_page(_work())).works[0]
+    work = list_ejph_works(*YEAR, session=single_page(_work()))[0]
     meta = work.metadata
     assert meta["found"] is True
     assert meta["sources"] == ["OpenAlex"]
@@ -177,13 +176,6 @@ def test_metadata_has_pipeline_shape():
     assert meta["cited articles"] == []
     assert meta["open access"] is True
     assert meta["document subtypes"] is None and meta["abstract"] is None
-
-
-def test_retracted_status():
-    work = list_ejph_works(
-        *YEAR, session=single_page(_work(is_retracted=True))
-    ).works[0]
-    assert work.metadata["status"] == "retracted"
 
 
 def test_request_filter_contains_issns_type_oa_and_dates(monkeypatch):
@@ -237,7 +229,7 @@ def test_other_client_error_raises_value_error():
 def test_closed_access_work_is_not_returned():
     closed = _work("10.1/closed", open_access={"is_oa": False})
     result = list_ejph_works(*YEAR, session=single_page(closed, _work("10.1/open")))
-    assert [w.doi for w in result.works] == ["10.1/open"]
+    assert [w.doi for w in result] == ["10.1/open"]
 
 
 @pytest.mark.parametrize(
@@ -253,23 +245,22 @@ def test_closed_access_work_is_not_returned():
 )
 def test_pmcid_is_read_from_the_shape_openalex_actually_returns(value, expected):
     session = single_page(_work("10.1/x", ids={"pmcid": value} if value else {}))
-    assert list_ejph_works(*YEAR, session=session).works[0].pmcid == expected
+    assert list_ejph_works(*YEAR, session=session)[0].pmcid == expected
 
 
-def test_covers_r2_conference_abstracts_are_skipped_and_counted():
+def test_covers_r2_conference_abstracts_are_skipped():
     session = single_page(
         _work("10.1093/eurpub/ckae144.263", "2024-10-10"),
         _work("10.1093/eurpub/ckae144.1", "2024-10-10"),
         _work("10.1093/eurpub/ckae052", "2024-03-01"),
     )
     result = list_ejph_works(*YEAR, session=session)
-    assert [w.doi for w in result.works] == ["10.1093/eurpub/ckae052"]
-    assert result.skipped_conference_abstracts == 2
+    assert [w.doi for w in result] == ["10.1093/eurpub/ckae052"]
 
 
 def test_a_doi_with_a_dot_inside_the_name_is_not_mistaken_for_an_abstract():
     session = single_page(_work("10.1093/eurpub/ck.ae052a", "2024-03-01"))
-    assert len(list_ejph_works(*YEAR, session=session).works) == 1
+    assert len(list_ejph_works(*YEAR, session=session)) == 1
 
 
 @pytest.mark.parametrize(
@@ -278,18 +269,16 @@ def test_a_doi_with_a_dot_inside_the_name_is_not_mistaken_for_an_abstract():
 )
 def test_legacy_volume_issue_page_dois_are_real_articles_not_abstracts(doi):
     result = list_ejph_works(*YEAR, session=single_page(_work(doi, "2024-05-01")))
-    assert [w.doi for w in result.works] == [doi]
-    assert result.skipped_conference_abstracts == 0
+    assert [w.doi for w in result] == [doi]
 
 
 def test_older_supplement_abstracts_are_skipped():
     session = single_page(_work("10.1093/eurpub/13.suppl_1.45", "2024-05-01"))
     result = list_ejph_works(*YEAR, session=session)
-    assert result.works == []
-    assert result.skipped_conference_abstracts == 1
+    assert result == []
 
 
-def test_a_work_without_a_publication_date_is_skipped_and_counted_not_fatal():
+def test_a_work_without_a_publication_date_is_skipped_not_fatal():
     undated = _work("10.1/undated", "2024-05-01")
     undated["publication_date"] = None
 
@@ -299,8 +288,7 @@ def test_a_work_without_a_publication_date_is_skipped_and_counted_not_fatal():
             return FakeResponse({"results": [undated, _work("10.1/ok", "2024-05-02")], "meta": {"count": 2}})
 
     result = list_ejph_works(*YEAR, session=OnePage())
-    assert [w.doi for w in result.works] == ["10.1/ok"]
-    assert result.skipped_no_date == 1
+    assert [w.doi for w in result] == ["10.1/ok"]
 
 
 def test_an_unreadable_response_is_a_source_outage_not_a_crash():
@@ -315,3 +303,9 @@ def test_an_unreadable_response_is_a_source_outage_not_a_crash():
     with pytest.raises(SourceUnavailableError):
         list_ejph_works(*YEAR, session=Session())
 
+
+
+def test_retracted_articles_are_left_out():
+    withdrawn = {**_work("10.1/withdrawn", "2024-05-01"), "is_retracted": True}
+    works = list_ejph_works(*YEAR, session=single_page(withdrawn, _work("10.1/ok", "2024-05-02")))
+    assert [w.doi for w in works] == ["10.1/ok"]

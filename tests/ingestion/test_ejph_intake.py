@@ -8,7 +8,7 @@ import pytest
 
 from eu_fact_force.ingestion.intake import ejph
 from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
-from eu_fact_force.ingestion.intake.openalex_listing import EjphWork, ListingResult
+from eu_fact_force.ingestion.intake.openalex_listing import EjphWork
 from eu_fact_force.ingestion.models import Document, IngestionRun, IntakeProgress
 from eu_fact_force.ingestion.services import IngestionInProgressError
 from tests.factories import DocumentFactory, IngestionRunFactory
@@ -21,8 +21,6 @@ JATS_FULL = (FIXTURES / "jats_full.xml").read_text()
 def _work(n: int, year: int = 2025, month: int = 6, **overrides) -> EjphWork:
     fields = {
         "doi": f"10.1093/eurpub/w{year}-{n}",
-        "title": f"Article {n}",
-        "authors": [],
         "publication_date": date(year, month, min(n, 28)),
         "pmcid": f"PMC{1000 + n}",
         "license": "cc-by",
@@ -58,7 +56,7 @@ def network():
             if start <= w.publication_date <= end
         ]
         works.sort(key=lambda w: w.publication_date, reverse=True)
-        return ListingResult(works=works, skipped_no_doi=0)
+        return works
 
     calls: list[tuple[date, date]] = []
     with (
@@ -527,3 +525,12 @@ def test_a_backfill_stops_when_its_time_budget_is_spent(network, monkeypatch):
 
     assert report.stopped_by_budget is True
     assert report.full_text == 2
+
+
+@pytest.mark.django_db
+def test_the_running_year_is_never_left_complete(network):
+    IntakeProgress.objects.create(window="backfill:2026", status=IntakeProgress.Status.COMPLETE)
+    _add(network, _work(1, 2026))
+    report = ejph.backfill(_budget(), today=TODAY, floor_year=2026)
+    assert report.full_text == 1
+    assert IntakeProgress.objects.get(window="backfill:2026").status == IntakeProgress.Status.PENDING

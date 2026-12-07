@@ -176,12 +176,23 @@ class BackendGraph:
 
         return nodes, edges, filters
 
+def _license_line(document):
+    license = document.get("license") or ""
+    if not license.startswith("cc-by"):
+        return None
+    # shortcut: assumes version 4.0 (what EJPH uses), store the version if another source needs it
+    url = f"https://creativecommons.org/licenses/{license.removeprefix('cc-')}/4.0/"
+    name = "CC " + license.removeprefix("cc-").upper()
+    return html.P(["Licence: ", html.A(name, href=url, target="_blank")], className="small mb-2")
+
+
 def format_node_metadata(node_data):
     if node_data["type"] == "document":
         return html.Div([
             html.H4(node_data['metadata'].get('title', 'Untitled'), className="fw-bold mb-2", style={"color": EUPHAColors.text_dark}),
             html.P(", ".join(node_data["metadata"].get("author_names", [])), className="text-muted fst-italic mb-3"),
             html.Div([dbc.Badge(x, color="light", text_color="dark", className="me-1 border") for x in node_data["metadata"].get("keywords", [])], className="mb-4"),
+            _license_line(node_data["metadata"]),
             dbc.Button("Access Source Document ↗", href=f"http://doi.org/{node_data['metadata'].get('doi', '')}", target="_blank", color="primary", outline=True, size="sm")
         ])
 
@@ -201,6 +212,7 @@ def format_node_metadata(node_data):
             html.H6("Source Document", className="fw-bold mt-4 mb-2"),
             html.P(node_data['document_metadata'].get('title', 'Unknown Title'), className="small mb-1"),
             html.P(", ".join(node_data["document_metadata"].get("author_names", [])), className="text-muted small fst-italic mb-3"),
+            _license_line(node_data["document_metadata"]),
             dbc.Button("Access Source Document ↗", href=f"http://doi.org/{node_data['document_metadata'].get('doi', '')}", target="_blank", color="primary", size="sm", className="w-100")
         ])
 

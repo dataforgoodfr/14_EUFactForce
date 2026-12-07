@@ -94,7 +94,9 @@ def ingest_by_pdf(pdf_path: Path) -> IngestionRun:
             raise
 
 
-def _begin_attempt(doi: str, input_type: str, input_identifier: str) -> tuple[Document, IngestionRun]:
+def _begin_attempt(
+    doi: str, input_type: str, input_identifier: str, *, from_intake: bool = False
+) -> tuple[Document, IngestionRun]:
     """Create or reuse the Document for this DOI and start a new run on it.
 
     "Already ingested" means the latest run succeeded. A document with no run history
@@ -110,6 +112,10 @@ def _begin_attempt(doi: str, input_type: str, input_identifier: str) -> tuple[Do
             latest = document.latest_run()
             if latest is None or latest.status == IngestionRun.Status.SUCCESS:
                 raise DuplicateDOIError(f"DOI '{doi}' is already ingested.")
+            # The by-DOI path cannot read PubMed Central: it would settle the article without its text.
+            by_hand = input_type == IngestionRun.InputType.DOI and not from_intake
+            if by_hand and document.external_ids.get("intake") == "ejph":
+                raise DuplicateDOIError(f"DOI '{doi}' is handled by the EJPH import, which retries it itself.")
             if latest.status == IngestionRun.Status.RUNNING:
                 _mark_abandoned(latest)
             _reset_document(document)
@@ -185,7 +191,7 @@ def ingest_listed_work(work: EjphWork) -> IngestionRun:
     Raises DuplicateDOIError and IngestionInProgressError like ``ingest_by_doi``.
     """
     with doi_lock(work.doi):
-        document, run = _begin_attempt(work.doi, IngestionRun.InputType.DOI, work.doi)
+        document, run = _begin_attempt(work.doi, IngestionRun.InputType.DOI, work.doi, from_intake=True)
         try:
             return _run_listed_pipeline(work, document, run)
         except Exception as exc:

@@ -52,12 +52,7 @@ class Command(BaseCommand):
             )
         if report.stopped_by_budget:
             self.stdout.write("Stopped by the budget; the next run resumes where this one stopped.")
-        self.stdout.write(
-            self.style.SUCCESS(
-                f"Done. full_text={report.full_text} metadata_only={report.metadata_only} "
-                f"waiting={report.waiting} failed={report.failed} in_progress={report.in_progress}"
-            )
-        )
+        self.stdout.write(self.style.SUCCESS(report.summary()))
 
     def _print_status(self) -> None:
         summary = ejph.status_summary()

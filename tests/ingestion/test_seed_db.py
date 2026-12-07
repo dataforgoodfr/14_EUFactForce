@@ -170,7 +170,7 @@ def test_bare_seed_db_loads_the_first_rows_of_the_ejph_list_and_skips_present_on
     works = [SimpleNamespace(doi=first["doi"]), SimpleNamespace(doi=second["doi"])]
 
     with (
-        patch.object(ejph, "list_ejph_works", return_value=SimpleNamespace(works=works)),
+        patch.object(ejph, "list_ejph_works", return_value=works),
         patch.object(ejph, "ingest_listed_work") as ingest,
     ):
         call_command("seed_db", limit=2, stdout=StringIO())

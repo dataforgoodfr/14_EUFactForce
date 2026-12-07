@@ -79,6 +79,7 @@ def chunks_context(top_chunks: list[tuple[DocumentChunk, float]]) -> dict:
             "doi": doc.doi,
             "title": doc.title,
             "keywords": doc.keywords,
+            "license": doc.license,
             "author_ids": author_ids,
         }
     return {

@@ -309,3 +309,13 @@ def test_ingest_by_pdf_without_a_doi_raises(pdf_pipeline):
         ingest_by_pdf(pdf_pipeline["pdf"])
     assert not Document.objects.exists()
 
+
+@pytest.mark.django_db
+def test_a_manual_submission_leaves_an_unfinished_ejph_article_to_the_import(pipeline):
+    doc = DocumentFactory(doi="10.1093/eurpub/x1", external_ids={"intake": "ejph"}, license="cc-by")
+    IngestionRunFactory(document=doc, status=IngestionRun.Status.WAITING, input_identifier=doc.doi)
+    with pytest.raises(DuplicateDOIError, match="EJPH import"):
+        ingest_by_doi(doc.doi)
+    doc.refresh_from_db()
+    assert doc.license == "cc-by"
+    assert doc.ingestion_runs.count() == 1
