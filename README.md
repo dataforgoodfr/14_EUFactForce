@@ -227,15 +227,16 @@ FLAG_RETRIEVE_DEFAULT_JSON=1
 
 ## Seeding the database
 
-The `seed_db` management command populates the database with scientific articles. It supports two input modes.
+The `seed_db` management command populates the database with scientific articles. It loads a fixed EJPH list by default, or the input you give it.
 
-**With real EJPH articles** (safe to re-run: it only fetches what is missing to reach the number):
+**The EJPH seed list** (the default): 500 open-access articles listed in `data/seed/ejph.csv`.
 
 ```bash
-uv run python manage.py seed_db --ejph 100
+uv run python manage.py seed_db              # all 500
+uv run python manage.py seed_db --limit 50   # the first 50 rows
 ```
 
-This needs OpenAlex and PubMed Central to be reachable and takes a few minutes. It can be combined with `--csv`.
+Re-running is safe: articles already present are skipped. It needs OpenAlex and PubMed Central to be reachable.
 
 **From a CSV of DOIs** (fetches PDFs from the internet):
 

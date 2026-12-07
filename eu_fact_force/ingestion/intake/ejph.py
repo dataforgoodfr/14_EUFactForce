@@ -271,6 +271,29 @@ def sync(budget: Budget, *, today: date | None = None) -> PassReport:
     return report
 
 
+def load_listed_dois(rows: list[dict]) -> PassReport:
+    """Ingest the not-yet-ingested articles of a fixed list ({doi, year} rows), in list order."""
+    report = PassReport()
+    pending = [r for r in rows if article_state(r["doi"]) != DONE]
+    works = {}
+    for year in sorted({int(r["year"]) for r in pending}, reverse=True):
+        listed = _list_window(date(year, 1, 1), date(year, 12, 31), report)
+        if listed is None:
+            return report
+        works.update({w.doi.lower(): w for w in listed})
+    for row in pending:
+        work = works.get(row["doi"].lower())
+        if work is None:
+            logger.warning("%s is no longer listed by OpenAlex.", row["doi"])
+            report.failed += 1
+            continue
+        _attempt(work, report)
+        if report.consecutive_waiting >= OUTAGE_BREAKER:
+            report.source_unavailable = True
+            break
+    return report
+
+
 def status_summary() -> dict:
     """Per-year progress and overall outcome counts for the intake's articles."""
     latest = (

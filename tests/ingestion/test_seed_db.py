@@ -3,6 +3,7 @@
 import csv
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -10,7 +11,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from eu_fact_force.ingestion.intake import ejph
-from eu_fact_force.ingestion.intake.ejph import PassReport
+from eu_fact_force.ingestion.management.commands.seed_db import EJPH_SEED
 from eu_fact_force.ingestion.models import Document, IngestionRun
 from eu_fact_force.ingestion.services import IngestionInProgressError
 
@@ -162,26 +163,20 @@ def test_seed_db_counts_in_progress_dois_separately(tmp_path):
 
 
 @pytest.mark.django_db
-def test_seed_db_ejph_fetches_only_up_to_the_target():
-    present = {"full_text": 0}
-
-    def backfill(budget):
-        assert budget.max_articles == 3 - present["full_text"]
-        present["full_text"] += 2 if present["full_text"] == 0 else 1
-        return PassReport(full_text=1)
+def test_bare_seed_db_loads_the_first_rows_of_the_ejph_list_and_skips_present_ones():
+    with open(EJPH_SEED, newline="", encoding="utf-8") as fh:
+        first, second = list(csv.DictReader(fh))[:2]
+    Document.objects.create(title="here", doi=first["doi"])
+    works = [SimpleNamespace(doi=first["doi"]), SimpleNamespace(doi=second["doi"])]
 
     with (
-        patch.object(ejph, "status_summary", side_effect=lambda: {"totals": dict(present)}),
-        patch.object(ejph, "backfill", side_effect=backfill) as run,
+        patch.object(ejph, "list_ejph_works", return_value=SimpleNamespace(works=works)),
+        patch.object(ejph, "ingest_listed_work") as ingest,
     ):
-        call_command("seed_db", ejph=3, stdout=StringIO())
-        assert run.call_count == 2
-        call_command("seed_db", ejph=3, stdout=StringIO())
-        assert run.call_count == 2
+        call_command("seed_db", limit=2, stdout=StringIO())
+    ingest.assert_called_once_with(works[1])
 
-
-@pytest.mark.django_db
-def test_seed_db_ejph_stops_when_nothing_is_left_to_try():
-    with patch.object(ejph, "backfill", return_value=PassReport()) as run:
-        call_command("seed_db", ejph=3, stdout=StringIO())
-    assert run.call_count == 1
+    Document.objects.create(title="here too", doi=second["doi"])
+    with patch.object(ejph, "list_ejph_works") as listing:
+        call_command("seed_db", limit=2, stdout=StringIO())
+    listing.assert_not_called()

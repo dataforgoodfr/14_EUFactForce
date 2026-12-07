@@ -1,5 +1,6 @@
 import csv
 import logging
+from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -7,6 +8,8 @@ from eu_fact_force.ingestion.intake import ejph
 from eu_fact_force.ingestion.services import DuplicateDOIError, IngestionInProgressError, ingest_by_doi
 
 logger = logging.getLogger(__name__)
+
+EJPH_SEED = Path(__file__).resolve().parents[4] / "data/seed/ejph.csv"
 
 
 def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[tuple[str, str | None]], int]:
@@ -32,16 +35,11 @@ def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[tuple[str, str
 
 
 class Command(BaseCommand):
-    help = "Seed the database from a CSV of DOIs and/or with open-access EJPH articles."
+    help = "Seed the database with the fixed EJPH article list, or from a CSV of DOIs."
 
     def add_arguments(self, parser):
-        parser.add_argument("--csv", help="Path to CSV file with a 'doi' column.")
-        parser.add_argument(
-            "--ejph",
-            type=int,
-            metavar="N",
-            help="Make sure at least N EJPH articles with full text are present; only the shortfall is fetched.",
-        )
+        parser.add_argument("--csv", help="Load this CSV of DOIs instead of the EJPH seed list.")
+        parser.add_argument("--limit", type=int, metavar="N", help="Load only the first N rows.")
         parser.add_argument(
             "--dry-run",
             action="store_true",
@@ -49,35 +47,37 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        if not options["csv"] and options["ejph"] is None:
-            raise CommandError("Give --csv, --ejph, or both.")
+        limit = options["limit"]
+        if limit is not None and limit < 1:
+            raise CommandError("--limit must be at least 1.")
         if options["csv"]:
-            self._handle_csv(options["csv"], options["dry_run"])
-        if options["ejph"] is not None:
-            self._seed_ejph(options["ejph"], options["dry_run"])
+            self._handle_csv(options["csv"], options["dry_run"], limit)
+        else:
+            self._seed_ejph(options["dry_run"], limit)
 
-    def _seed_ejph(self, target: int, dry_run: bool) -> None:
-        def present() -> int:
-            return ejph.status_summary()["totals"]["full_text"]
-
+    def _seed_ejph(self, dry_run: bool, limit: int | None) -> None:
+        with open(EJPH_SEED, newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))[:limit]
         if dry_run:
-            self.stdout.write(f"Dry run — {max(target - present(), 0)} EJPH article(s) would be fetched.")
+            self.stdout.write(f"Dry run — the first {len(rows)} article(s) of {EJPH_SEED.name} would be loaded.")
             return
-        # A pass also spends its budget on articles that end up without text, so repeat until
-        # the target is met or a pass finds nothing left to try.
-        while (missing := target - present()) > 0:
-            report = ejph.backfill(ejph.Budget(max_articles=missing))
-            if report.source_unavailable or not report.full_text + report.metadata_only + report.failed:
-                break
-        self.stdout.write(self.style.SUCCESS(f"EJPH full-text articles: {present()} (target {target})"))
+        report = ejph.load_listed_dois(rows)
+        if report.source_unavailable:
+            self.stderr.write("A source was unreachable. Run the command again to load the rest.")
+        self.stdout.write(
+            self.style.SUCCESS(
+                f"Done. full_text={report.full_text} metadata_only={report.metadata_only} "
+                f"waiting={report.waiting} failed={report.failed} in_progress={report.in_progress}"
+            )
+        )
 
-    def _handle_csv(self, csv_path: str, dry_run: bool) -> None:
+    def _handle_csv(self, csv_path: str, dry_run: bool, limit: int | None) -> None:
         try:
             with open(csv_path, newline="", encoding="utf-8") as fh:
                 reader = csv.DictReader(fh)
                 if "doi" not in (reader.fieldnames or []):
                     raise CommandError(f"CSV must have a 'doi' column, got: {reader.fieldnames}")
-                rows = list(reader)
+                rows = list(reader)[:limit]
         except FileNotFoundError:
             raise CommandError(f"File not found: {csv_path}")
 
