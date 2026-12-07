@@ -229,6 +229,14 @@ FLAG_RETRIEVE_DEFAULT_JSON=1
 
 The `seed_db` management command populates the database with scientific articles. It supports two input modes.
 
+**With real EJPH articles** (safe to re-run: it only fetches what is missing to reach the number):
+
+```bash
+uv run python manage.py seed_db --ejph 100
+```
+
+This needs OpenAlex and PubMed Central to be reachable and takes a few minutes. It can be combined with `--csv`.
+
 **From a CSV of DOIs** (fetches PDFs from the internet):
 
 ```bash
