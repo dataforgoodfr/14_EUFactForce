@@ -72,28 +72,32 @@ services:
       timeout: 5s
       retries: 5
 
-  # MinIO: S3-compatible object storage with web console.
+  # S3-compatible object storage: RustFS. The service keeps the name `minio` so endpoint URLs stay valid.
+  # (minio/minio images are no longer published.) Pinned on purpose: `rustfs:latest` once drifted and broke deploys.
   # Console UI: http://localhost:9001 | S3 API: http://localhost:9000
   minio:
-    image: minio/minio:latest
+    image: rustfs/rustfs:1.0.7
     restart: unless-stopped
     ports:
       - 9000
       - 9001
     environment:
-      MINIO_ROOT_USER: ${AWS_ACCESS_KEY_ID:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
-    command: server /data --console-address ":9001"
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_REGION: ${AWS_S3_REGION_NAME:-eu-west-1}
+    command: ["--console-enable", "/data"]
     volumes:
-      - minio_data:/data
+      - rustfs_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "mc ready local || curl -f http://localhost:9000/minio/health/live || exit 1"]
+      # An unauthenticated request may answer 403; both codes mean the server is up.
+      test: ["CMD-SHELL", "wget --server-response -qO /dev/null http://localhost:9000/minio/health/live 2>&1 | grep -qE 'HTTP/1\\.[01] (200|403)'"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 15s
 
-  # Create default S3 bucket on first run (depends on MinIO).
+  # Create default S3 bucket on first run (depends on storage).
   minio-init:
     image: amazon/aws-cli:latest
     restart: "no"
@@ -103,14 +107,16 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        aws s3 mb s3://$${AWS_STORAGE_BUCKET_NAME} --endpoint-url http://minio:9000 2>/dev/null || true
-        echo "Bucket ready."
+        aws s3api head-bucket --bucket $${AWS_STORAGE_BUCKET_NAME} --endpoint-url http://minio:9000 2>/dev/null \
+          || aws s3 mb s3://$${AWS_STORAGE_BUCKET_NAME} --endpoint-url http://minio:9000 \
+          && echo "Bucket ready."
     environment:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
       AWS_STORAGE_BUCKET_NAME: ${AWS_STORAGE_BUCKET_NAME:-eu-fact-force-files}
+      AWS_DEFAULT_REGION: ${AWS_S3_REGION_NAME:-eu-west-1}
 
 volumes:
   postgres_data:
-  minio_data:
+  rustfs_data:
   hf_cache:

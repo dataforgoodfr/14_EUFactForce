@@ -21,7 +21,7 @@ The fastest way to run the full stack locally is via Docker Compose. The only pr
 docker compose up --build -d
 ```
 
-This builds the app image, starts PostgreSQL, MinIO (S3-compatible storage), the Django backend, and the Dash frontend. Database migrations run automatically on first start.
+This builds the app image, starts PostgreSQL, RustFS (S3-compatible storage, service name `minio`), the Django backend, and the Dash frontend. Database migrations run automatically on first start.
 Avoid having `DATABASE_URL` set in your `.env` for this step, to avoid a connection timeout when the app tries to reach the DB.
 
 **2. Seed the database**
@@ -157,7 +157,7 @@ uv run pytest
 
 ### Déploiement de l’application
 
-L’application se compose d’un serveur Django, d’une base PostgreSQL (avec pgvector), de **MinIO** pour le stockage S3 (compatible AWS), et d’un frontend **Dash**.
+L’application se compose d’un serveur Django, d’une base PostgreSQL (avec pgvector), de **RustFS** (service `minio`) pour le stockage S3 (compatible AWS), et d’un frontend **Dash**.
 
 Pour un démarrage rapide, voir la section [Quick Start](#quick-start) en haut de ce document.
 
@@ -168,7 +168,7 @@ Si vous souhaitez lancer Django directement sur votre machine (sans le conteneur
 **1. Prérequis**
 
 - [Python 3.12+](https://www.python.org/) et [uv](https://docs.astral.sh/uv/)
-- [Docker](https://www.docker.com/) et Docker Compose (pour Postgres et MinIO)
+- [Docker](https://www.docker.com/) et Docker Compose (pour Postgres et RustFS)
 
 **2. Démarrer uniquement les services d’infrastructure**
 
@@ -182,7 +182,7 @@ docker compose up -d postgres minio minio-init
 cp .env.template .env
 ```
 
-Pour pointer Django vers MinIO local, définissez dans `.env` :
+Pour pointer Django vers le stockage local, définissez dans `.env` :
 
 ```bash
 DATABASE_URL=postgresql://eu_fact_force:eu_fact_force@localhost:5432/eu_fact_force
