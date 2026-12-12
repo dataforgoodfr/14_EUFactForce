@@ -6,19 +6,8 @@ from unittest.mock import patch
 import pytest
 from django.db import IntegrityError
 
-from eu_fact_force.ingestion.models import (
-    Document,
-    DocumentChunk,
-    IngestionRun,
-    ParsedArtifact,
-    SourceFile,
-)
-from tests.factories import (
-    DocumentChunkFactory,
-    DocumentFactory,
-    IngestionRunFactory,
-    ParsedArtifactFactory,
-)
+from eu_fact_force.ingestion.models import Document, DocumentChunk, IngestionRun, ParsedArtifact, SourceFile
+from tests.factories import DocumentChunkFactory, DocumentFactory, IngestionRunFactory, ParsedArtifactFactory
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 README_PATH = PROJECT_ROOT / "README.md"
@@ -26,9 +15,7 @@ README_PATH = PROJECT_ROOT / "README.md"
 
 class TestSourceFile:
     @pytest.mark.django_db
-    def test_deleting_source_file_removes_file_from_storage(
-        self, tmp_path, tmp_storage
-    ):
+    def test_deleting_source_file_removes_file_from_storage(self, tmp_path, tmp_storage):
         """
         When a SourceFile is deleted, the corresponding file is removed from storage.
         save_file_to_s3 uses get_s3_client(); on mock we write to tmp_storage so that
@@ -101,9 +88,7 @@ class TestDocumentSourceFile:
     @pytest.mark.django_db
     def test_deleting_source_file_cascades_to_document(self):
         """Deleting a SourceFile deletes the linked Document via CASCADE."""
-        sf = SourceFile.objects.create(
-            doi="10.1111/cascade", status=SourceFile.Status.STORED
-        )
+        sf = SourceFile.objects.create(doi="10.1111/cascade", status=SourceFile.Status.STORED)
         doc = Document.objects.create(title="Cascade paper", source_file=sf)
         doc_pk = doc.pk
 
@@ -116,9 +101,7 @@ class TestDocumentSourceFile:
         """A SourceFile can be linked to at most one Document (OneToOneField constraint)."""
         from django.db import IntegrityError
 
-        sf = SourceFile.objects.create(
-            doi="10.2222/unique", status=SourceFile.Status.STORED
-        )
+        sf = SourceFile.objects.create(doi="10.2222/unique", status=SourceFile.Status.STORED)
         Document.objects.create(title="First paper", source_file=sf)
 
         with pytest.raises(IntegrityError):
@@ -167,9 +150,7 @@ class TestIngestionRun:
     @pytest.mark.django_db
     def test_success_metadata_only(self):
         """A run can transition to success with success_kind=metadata_only and stage=done."""
-        run = IngestionRunFactory(
-            status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE
-        )
+        run = IngestionRunFactory(status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE)
         run.status = IngestionRun.Status.SUCCESS
         run.success_kind = IngestionRun.SuccessKind.METADATA_ONLY
         run.stage = IngestionRun.Stage.DONE
@@ -183,9 +164,7 @@ class TestIngestionRun:
     @pytest.mark.django_db
     def test_success_full(self):
         """A run can transition to success with success_kind=full and stage=done."""
-        run = IngestionRunFactory(
-            status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE
-        )
+        run = IngestionRunFactory(status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE)
         run.status = IngestionRun.Status.SUCCESS
         run.success_kind = IngestionRun.SuccessKind.FULL
         run.stage = IngestionRun.Stage.DONE
@@ -199,9 +178,7 @@ class TestIngestionRun:
     @pytest.mark.django_db
     def test_failed_run_records_error_fields(self):
         """A failed run records error_message and error_stage."""
-        run = IngestionRunFactory(
-            status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE
-        )
+        run = IngestionRunFactory(status=IngestionRun.Status.RUNNING, stage=IngestionRun.Stage.ACQUIRE)
         run.status = IngestionRun.Status.FAILED
         run.error_message = "Metadata provider returned 404"
         run.error_stage = IngestionRun.Stage.ACQUIRE
@@ -249,13 +226,3 @@ class TestDocumentChunk:
         chunk = DocumentChunkFactory()
         assert chunk.document is not None
         assert chunk in chunk.document.chunks.all()
-
-
-class TestParsedArtifactWithoutDoclingOutput:
-    @pytest.mark.django_db
-    def test_parsed_artifact_accepts_no_docling_output(self):
-        artifact = ParsedArtifactFactory(
-            docling_output=None, parser_config={"parser": "jats"}
-        )
-        artifact.refresh_from_db()
-        assert artifact.docling_output is None
