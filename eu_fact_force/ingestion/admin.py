@@ -29,7 +29,6 @@ class DocumentAdmin(admin.ModelAdmin):
         "doi",
         "text_source",
         "license",
-        "publication_date",
         "source_file",
         "created_at",
     )

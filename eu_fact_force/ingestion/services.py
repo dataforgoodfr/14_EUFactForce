@@ -8,19 +8,17 @@ import os
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
-import requests
 from defusedxml.common import DefusedXmlException
 from django.db import transaction
 
 from eu_fact_force.ingestion.data_collection.collector import fetch_all
-from eu_fact_force.ingestion.data_collection.parsers import PARSERS
+from eu_fact_force.ingestion.data_collection.parsers import OPENALEX, PARSERS
 from eu_fact_force.ingestion.data_collection.parsers.base import doi_to_id
 from eu_fact_force.ingestion.chunking import split_into_paragraph_chunks
 from eu_fact_force.ingestion.embedding import add_embeddings
 from eu_fact_force.ingestion.intake.jats import JatsText, jats_to_text
 from eu_fact_force.ingestion.intake.ncbi_pmc import fetch_pmc_article
-from eu_fact_force.ingestion.intake.open_access_pdf import download_open_access_pdf
-from eu_fact_force.ingestion.intake.openalex_listing import EjphWork
+from eu_fact_force.ingestion.intake.open_access_pdf import fetch_public_pdf
 from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
 from eu_fact_force.ingestion.locks import IngestionInProgressError  # noqa: F401  (re-exported for callers)
 from eu_fact_force.ingestion.locks import doi_lock
@@ -55,18 +53,26 @@ def hash_doi(doi: str) -> str:
 
 def ingest_by_doi(doi: str, pdf_url: str | None = None) -> IngestionRun:
     """
-    Ingest a document by DOI. Fetches metadata and attempts to download the PDF.
-    Falls back to metadata-only if no PDF can be retrieved.
+    Ingest a document by DOI. Fetches metadata, then the text: first the PubMed Central
+    copy when OpenAlex knows one, else a PDF (from ``pdf_url`` or the open-access
+    sources), else the document stays metadata-only.
 
     Raises DuplicateDOIError if the DOI was already ingested (its latest run succeeded).
     Raises IngestionInProgressError if another process is working on it right now.
-    A DOI whose latest run failed, is waiting, or was abandoned is retried.
+    A DOI whose latest run failed, is waiting, or was abandoned is retried; a source
+    that is unreachable leaves the run waiting (the error is re-raised).
     """
     with doi_lock(doi):
         document, run = _begin_attempt(doi, IngestionRun.InputType.DOI, doi)
         try:
-            pdf_path = _download_pdf(doi, pdf_url)
-            return _run_pipeline(doi, pdf_path, document, run)
+            metadata = _acquire_metadata(doi, document, run)
+            open_access = OPENALEX.get_open_access(doi)
+            document.license = open_access["license"]
+            document.save(update_fields=["license"])
+            text = _fetch_structured_text(open_access["pmcid"])
+            if text is not None:
+                return _complete_from_text(open_access["pmcid"], document, run, metadata, text)
+            return _complete_from_pdf(doi, _download_pdf(doi, pdf_url), document, run, metadata)
         except Exception as exc:
             _record_failure(run, exc)
             raise
@@ -88,15 +94,14 @@ def ingest_by_pdf(pdf_path: Path) -> IngestionRun:
     with doi_lock(doi):
         document, run = _begin_attempt(doi, IngestionRun.InputType.PDF_UPLOAD, str(pdf_path))
         try:
-            return _run_pipeline(doi, pdf_path, document, run)
+            metadata = _acquire_metadata(doi, document, run)
+            return _complete_from_pdf(doi, pdf_path, document, run, metadata)
         except Exception as exc:
             _record_failure(run, exc)
             raise
 
 
-def _begin_attempt(
-    doi: str, input_type: str, input_identifier: str, *, from_intake: bool = False
-) -> tuple[Document, IngestionRun]:
+def _begin_attempt(doi: str, input_type: str, input_identifier: str) -> tuple[Document, IngestionRun]:
     """Create or reuse the Document for this DOI and start a new run on it.
 
     "Already ingested" means the latest run succeeded. A document with no run history
@@ -112,10 +117,6 @@ def _begin_attempt(
             latest = document.latest_run()
             if latest is None or latest.status == IngestionRun.Status.SUCCESS:
                 raise DuplicateDOIError(f"DOI '{doi}' is already ingested.")
-            # The by-DOI path cannot read PubMed Central: it would settle the article without its text.
-            by_hand = input_type == IngestionRun.InputType.DOI and not from_intake
-            if by_hand and document.external_ids.get("intake") == "ejph":
-                raise DuplicateDOIError(f"DOI '{doi}' is part of the EJPH seed list; run seed_db to retry it.")
             if latest.status == IngestionRun.Status.RUNNING:
                 _mark_abandoned(latest)
             _reset_document(document)
@@ -149,16 +150,6 @@ def _reset_document(document: Document) -> None:
         old_source_file.delete()
 
 
-def _run_pipeline(
-    doi: str,
-    pdf_path: Path | None,
-    document: Document,
-    run: IngestionRun,
-) -> IngestionRun:
-    metadata = _acquire_metadata(doi, document, run)
-    return _complete_from_pdf(doi, pdf_path, document, run, metadata)
-
-
 def _complete_from_pdf(
     doi: str, pdf_path: Path | None, document: Document, run: IngestionRun, metadata: dict
 ) -> IngestionRun:
@@ -181,37 +172,6 @@ def _finish(run: IngestionRun, success_kind: str) -> IngestionRun:
     return run
 
 
-def ingest_listed_work(work: EjphWork) -> IngestionRun:
-    """
-    Ingest one article from an OpenAlex listing. Metadata comes from the listing, never
-    from ``fetch_all``, so a source outage cannot be hidden. Text comes first from the
-    PubMed Central copy, else from the listed open-access PDF, else the article is
-    metadata-only. A source that is down leaves the run ``waiting`` (the error is re-raised).
-
-    Raises DuplicateDOIError and IngestionInProgressError like ``ingest_by_doi``.
-    """
-    with doi_lock(work.doi):
-        document, run = _begin_attempt(work.doi, IngestionRun.InputType.DOI, work.doi, from_intake=True)
-        try:
-            return _run_listed_pipeline(work, document, run)
-        except Exception as exc:
-            _record_failure(run, exc)
-            raise
-
-
-def _run_listed_pipeline(work: EjphWork, document: Document, run: IngestionRun) -> IngestionRun:
-    metadata = _acquire_metadata(work.doi, document, run, work.metadata)
-    document.publication_date = work.publication_date
-    document.license = work.license
-    document.external_ids = {**document.external_ids, "intake": "ejph"}
-    document.save(update_fields=["publication_date", "license", "external_ids"])
-
-    text = _fetch_structured_text(work.pmcid)
-    if text is not None:
-        return _complete_from_text(work, document, run, metadata, text)
-    return _complete_from_pdf(work.doi, _download_listed_pdf(work), document, run, metadata)
-
-
 def _fetch_structured_text(pmcid: str | None) -> JatsText | None:
     """The article's text from NCBI, or None when there is no usable copy (try the next source)."""
     if not pmcid:
@@ -230,7 +190,7 @@ def _fetch_structured_text(pmcid: str | None) -> JatsText | None:
 
 
 def _complete_from_text(
-    work: EjphWork, document: Document, run: IngestionRun, metadata: dict, text: JatsText
+    pmcid: str, document: Document, run: IngestionRun, metadata: dict, text: JatsText
 ) -> IngestionRun:
     run.stage = IngestionRun.Stage.PARSE
     run.save(update_fields=["stage"])
@@ -239,23 +199,13 @@ def _complete_from_text(
         docling_output=None,
         postprocessed_text=text.text,
         metadata_extracted=metadata,
-        parser_config={"parser": "jats", "source": "ncbi-pmc-efetch", "pmcid": work.pmcid},
+        parser_config={"parser": "jats", "source": "ncbi-pmc-efetch", "pmcid": pmcid},
     )
     document.text_source = Document.TextSource.PMC_XML
     document.license = document.license or text.license
     document.save(update_fields=["text_source", "license"])
     _chunk_and_embed(document, split_into_paragraph_chunks(text.text), run)
     return _finish(run, IngestionRun.SuccessKind.FULL)
-
-
-def _download_listed_pdf(work: EjphWork) -> Path | None:
-    """The listed open-access PDF, fetched from exactly that URL; None when absent or refused."""
-    if not work.pdf_url:
-        return None
-    pdf_dir = Path(__file__).parents[2] / "data" / "data_collection" / "pdf"
-    os.makedirs(pdf_dir, exist_ok=True)
-    output_path = pdf_dir / f"{doi_to_id(work.doi)}.pdf"
-    return output_path if download_open_access_pdf(work.pdf_url, output_path) else None
 
 
 def _record_failure(run: IngestionRun, exc: Exception) -> None:
@@ -266,11 +216,8 @@ def _record_failure(run: IngestionRun, exc: Exception) -> None:
     run.save(update_fields=["status", "error_stage", "error_message", "updated_at"])
 
 
-def _acquire_metadata(
-    doi: str, document: Document, run: IngestionRun, metadata: dict | None = None
-) -> dict:
-    if metadata is None:
-        metadata = fetch_all(doi)
+def _acquire_metadata(doi: str, document: Document, run: IngestionRun) -> dict:
+    metadata = fetch_all(doi)
     keywords = metadata.get("keywords", [])
     document.title = metadata.get("title") or ""
     document.keywords = keywords if isinstance(keywords, list) else []
@@ -326,22 +273,17 @@ def _chunk_and_embed(document: Document, chunks: list[str], run: IngestionRun) -
 
 
 def _download_pdf_from_url(pdf_url: str, output_path: Path) -> bool:
-    """
-    Try to download a PDF from a direct URL using browser-like headers. Returns True on success.
-    """
+    """Download a PDF from a direct URL (public https only, size capped). Returns True on success."""
     try:
-        response = requests.get(pdf_url, timeout=30)
-        response.raise_for_status()
-        if response.content.startswith(b"%PDF"):
-            with open(output_path, "wb") as fh:
-                fh.write(response.content)
-            return True
-        logging.warning(
-            "Content at %s is not a valid PDF (possibly a paywall page).", pdf_url
-        )
+        content = fetch_public_pdf(pdf_url)
     except Exception as exc:
         logging.warning("Failed to download PDF from %s: %s", pdf_url, exc)
-    return False
+        return False
+    if content is None:
+        logging.warning("No usable PDF at %s (refused, too big, or a paywall page).", pdf_url)
+        return False
+    output_path.write_bytes(content)
+    return True
 
 
 def _download_pdf(doi: str, pdf_url: str | None) -> Path | None:

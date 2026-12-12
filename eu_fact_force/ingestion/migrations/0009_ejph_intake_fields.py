@@ -17,11 +17,6 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name='document',
-            name='publication_date',
-            field=models.DateField(blank=True, help_text='Publication date.', null=True),
-        ),
-        migrations.AddField(
-            model_name='document',
             name='text_source',
             field=models.CharField(blank=True, choices=[('pdf', 'PDF'), ('pmc_xml', 'PubMed Central XML')], help_text='Where the stored text came from; empty for metadata-only documents.', max_length=20),
         ),

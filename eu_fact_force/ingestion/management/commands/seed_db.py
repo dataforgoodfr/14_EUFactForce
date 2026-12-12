@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from eu_fact_force.ingestion.intake import ejph
+from eu_fact_force.ingestion.intake.errors import SourceUnavailableError
 from eu_fact_force.ingestion.services import DuplicateDOIError, IngestionInProgressError, ingest_by_doi
 
 logger = logging.getLogger(__name__)
@@ -12,10 +12,10 @@ logger = logging.getLogger(__name__)
 SEED = Path(__file__).resolve().parents[4] / "data/seed/articles.csv"
 
 
-def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[dict], int]:
-    """Validate and deduplicate CSV rows. Skips rows with missing or duplicate DOIs (within the CSV only — DB-level duplicates are caught later by ingestion)."""
+def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[tuple[str, str | None]], int]:
+    """Validate and deduplicate CSV rows. Skips rows with missing or duplicate DOIs (within the CSV only — DB-level duplicates are caught later by ingest_by_doi)."""
     seen_dois: set[str] = set()
-    to_ingest: list[dict] = []
+    to_ingest: list[tuple[str, str | None]] = []
     skipped_no_doi = 0
 
     for i, row in enumerate(rows, start=2):
@@ -28,15 +28,13 @@ def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[dict], int]:
             stderr_write(f"Row {i}: duplicate doi '{doi}' in CSV — skipped")
             continue
         seen_dois.add(doi)
-        to_ingest.append(
-            {
-                "doi": doi,
-                "year": (row.get("year") or "").strip(),
-                "pdf_url": (row.get("pdf_url") or "").strip() or None,
-            }
-        )
+        pdf_url = (row.get("pdf_url") or "").strip() or None
+        to_ingest.append((doi, pdf_url))
 
     return to_ingest, skipped_no_doi
+
+
+OUTAGE_BREAKER = 5  # consecutive unreachable-source outcomes that end the run
 
 
 class Command(BaseCommand):
@@ -69,33 +67,27 @@ class Command(BaseCommand):
 
         if options["dry_run"]:
             self.stdout.write(f"Dry run — {len(to_ingest)} DOI(s) would be ingested:")
-            for row in to_ingest:
-                suffix = f"  (pdf_url={row['pdf_url']})" if row["pdf_url"] else ""
-                self.stdout.write(f"  {row['doi']}{suffix}")
+            for doi, pdf_url in to_ingest:
+                suffix = f"  (pdf_url={pdf_url})" if pdf_url else ""
+                self.stdout.write(f"  {doi}{suffix}")
             if skipped_no_doi:
                 self.stdout.write(f"  ({skipped_no_doi} row(s) skipped: missing doi)")
             return
 
-        # Rows with a year are EJPH articles, loaded from OpenAlex and PubMed Central; the rest go by DOI.
-        listed = [r for r in to_ingest if r["year"]]
-        by_doi = [(r["doi"], r["pdf_url"]) for r in to_ingest if not r["year"]]
-        if listed:
-            report = ejph.load_listed_dois(listed)
-            if report.source_unavailable:
-                self.stderr.write("A source was unreachable. Run the command again to load the rest.")
-            self.stdout.write(self.style.SUCCESS(report.summary()))
-        if by_doi or not listed:
-            self._run_ingestion(by_doi, skipped_no_doi)
+        self._run_ingestion(to_ingest, skipped_no_doi)
 
     def _run_ingestion(self, to_ingest: list, skipped_no_doi: int) -> None:
         ingested = 0
         duplicates = 0
         in_progress = 0
+        waiting = 0
+        in_a_row = 0
         errors = 0
 
         for doi, pdf_url in to_ingest:
             try:
                 ingest_by_doi(doi, pdf_url=pdf_url)
+                in_a_row = 0
                 ingested += 1
                 self.stdout.write(f"Ingested: {doi}")
             except DuplicateDOIError:
@@ -104,6 +96,14 @@ class Command(BaseCommand):
             except IngestionInProgressError:
                 in_progress += 1
                 self.stderr.write(f"In progress (another process is ingesting it): {doi}")
+            except SourceUnavailableError as exc:
+                waiting += 1
+                in_a_row += 1
+                self.stderr.write(f"Waiting on a source: {doi}: {exc}")
+                if in_a_row >= OUTAGE_BREAKER:
+                    self.stderr.write("A source is unreachable. Run the command again to load the rest.")
+                    break
+                continue
             except Exception as exc:
                 errors += 1
                 self.stderr.write(f"Error ingesting '{doi}': {exc}")
@@ -111,6 +111,6 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"Done. ingested={ingested} duplicates={duplicates} in_progress={in_progress} errors={errors} skipped_no_doi={skipped_no_doi}"
+                f"Done. ingested={ingested} duplicates={duplicates} in_progress={in_progress} waiting={waiting} errors={errors} skipped_no_doi={skipped_no_doi}"
             )
         )

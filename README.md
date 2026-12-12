@@ -229,14 +229,14 @@ FLAG_RETRIEVE_DEFAULT_JSON=1
 
 The `seed_db` management command populates the database with scientific articles. It loads the fixed article list by default, or the input you give it.
 
-**The seed list** (the default): `data/seed/articles.csv`, about 520 articles. The first 500 are open-access EJPH research articles (each row has a `year` and its `license`), loaded from OpenAlex and PubMed Central; the rest are a curated set of vaccine/autism articles, fetched by DOI and `pdf_url`.
+**The seed list** (the default): `data/seed/articles.csv`, about 520 articles. The first 500 are open-access EJPH research articles; the rest are a curated set of vaccine/autism articles. Each row has a `doi` and, optionally, a `pdf_url`.
 
 ```bash
 uv run python manage.py seed_db              # the whole list
 uv run python manage.py seed_db --limit 50   # the first 50 rows
 ```
 
-Re-running is safe: articles already present are skipped, and failed or waiting ones are retried. It needs OpenAlex, PubMed Central and the PDF hosts to be reachable.
+For each DOI the text comes from PubMed Central when OpenAlex lists a copy there, else from a PDF (the `pdf_url` or an open-access source), else the article is stored with its metadata only. Re-running is safe: articles already present are skipped, and failed or waiting ones are retried. It needs OpenAlex, PubMed Central and the PDF hosts to be reachable, and the full list takes a while (several requests per article).
 
 **From your own CSV of DOIs:**
 
@@ -244,7 +244,7 @@ Re-running is safe: articles already present are skipped, and failed or waiting 
 uv run python manage.py seed_db --csv my_articles.csv
 ```
 
-The CSV must have a `doi` column. An optional `pdf_url` column can provide a direct download link. Rows with a `year` are looked up as EJPH articles instead.
+The CSV must have a `doi` column. An optional `pdf_url` column can provide a direct download link.
 
 **From a zip archive of pre-downloaded PDFs** (skips the download step):
 
@@ -263,10 +263,11 @@ uv run python manage.py seed_db --zip archive.zip --dry-run
 
 Duplicate DOIs (already in the database or repeated in the input) are skipped and reported without causing the command to fail.
 
-## Notes on the EJPH import
+## Notes on ingestion
 
-Full text comes from NCBI's PubMed Central, so no PDF is needed for most articles. A source that is down leaves the affected articles `waiting`; run `seed_db` again to retry them and any failed ones. Articles with no usable full text are stored as metadata-only. Each article's licence is stored with it (filter by licence in the Django admin to list or remove a set).
+A source that is down leaves the affected articles `waiting` (not failed); run `seed_db` again to retry them and any failed ones. Each article's licence is stored with it (filter by licence in the Django admin to list or remove a set).
 
-- `CONTACT_EMAIL` is optional. When set, it is sent to NCBI and OpenAlex so they can contact you; nothing is sent when it is unset.
+- `CONTACT_EMAIL` is optional. When set, it is sent to NCBI so they can contact you; nothing is sent when it is unset.
 - Each DOI is locked with a Postgres advisory lock to avoid ingesting an article twice. This needs a direct database connection, not a transaction-level connection pooler.
 - Failed ingestions are retried automatically the next time the same DOI is submitted, from the seed command, the web form or a PDF upload.
+- PDFs are only fetched from public https addresses and are capped at 50 MB.

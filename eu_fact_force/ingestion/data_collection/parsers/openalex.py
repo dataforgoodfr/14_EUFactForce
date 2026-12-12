@@ -1,5 +1,10 @@
+import re
+
 import requests
 from eu_fact_force.ingestion.data_collection.parsers.base import MetadataParser
+from eu_fact_force.ingestion.intake.errors import NETWORK_ERRORS, SourceUnavailableError, raise_if_unavailable
+
+_PMCID = re.compile(r"(?:PMC)?(\d+)/?$", re.IGNORECASE)
 
 
 class OpenAlexMetadataParser(MetadataParser):
@@ -101,6 +106,28 @@ class OpenAlexMetadataParser(MetadataParser):
             "abstract": None,
             "keywords": self._get_keywords(doc),
             "cited articles": self._get_cited_articles(doc),
+        }
+
+    def get_open_access(self, doi: str) -> dict:
+        """The record's PubMed Central id and licence; both empty when OpenAlex has no record.
+
+        Raises SourceUnavailableError when OpenAlex is unreachable, so the run waits
+        instead of settling without the article's text.
+        """
+        try:
+            doc = self._get_doc(doi)
+        except NETWORK_ERRORS as exc:
+            raise SourceUnavailableError(f"OpenAlex unreachable: {exc}") from exc
+        except requests.HTTPError as exc:
+            raise_if_unavailable("OpenAlex", exc.response.status_code)
+            raise
+        if not doc:
+            return {"pmcid": None, "license": ""}
+        # OpenAlex gives ".../pmc/articles/<digits>" (no PMC prefix); also accept PMC<digits>.
+        match = _PMCID.search((doc.get("ids") or {}).get("pmcid") or "")
+        return {
+            "pmcid": f"PMC{match.group(1)}" if match else None,
+            "license": ((doc.get("best_oa_location") or {}).get("license") or "").lower(),
         }
 
     def get_pdf_url(self, doi: str) -> list[str]:

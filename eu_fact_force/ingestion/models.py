@@ -162,11 +162,6 @@ class Document(TimeStampedModel):
         blank=True,
         help_text="Where the stored text came from; empty for metadata-only documents.",
     )
-    publication_date = models.DateField(
-        null=True,
-        blank=True,
-        help_text="Publication date.",
-    )
 
     class Meta:
         app_label = "ingestion"

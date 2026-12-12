@@ -1,13 +1,12 @@
-"""Download one open-access PDF from the URL the listing provides.
+"""Fetch one PDF from a URL that comes from third-party data (OpenAlex, Unpaywall, a CSV).
 
-The URL comes from third-party data, so only public https addresses are fetched
+The URL comes from outside, so only public https addresses are fetched
 (redirects included) and the body is capped.
 """
 
 import ipaddress
 import logging
 import socket
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -33,34 +32,31 @@ def _is_public_https(url: str) -> bool:
     return all(ipaddress.ip_address(a[4][0].split("%")[0]).is_global for a in addresses)
 
 
-def download_open_access_pdf(url: str, output_path: Path, *, session=None) -> bool:
-    """Write the PDF at ``url`` and return True; False when refused, too big or not a PDF."""
+def fetch_public_pdf(url: str, *, session=None) -> bytes | None:
+    """The PDF at ``url``, or None when refused, too big or not a PDF."""
     try:
         for _ in range(MAX_REDIRECTS + 1):
             if not _is_public_https(url):
                 logger.warning("Refusing to fetch a PDF from %s: not a public https address.", url)
-                return False
+                return None
             response = (session or requests).get(url, timeout=TIMEOUT, stream=True, allow_redirects=False)
             status = response.status_code
             if status not in (301, 302, 303, 307, 308):
                 break
             url = urljoin(url, response.headers["Location"])
         else:
-            return False
+            return None
 
         raise_if_unavailable(url, status)
         if status >= 400:
-            return False
+            return None
         body = bytearray()
         for piece in response.iter_content(65536):
             body += piece
             if len(body) > MAX_BYTES:
                 logger.warning("PDF at %s is over %s bytes; skipped.", url, MAX_BYTES)
-                return False
+                return None
     except NETWORK_ERRORS as exc:
         raise SourceUnavailableError(f"{url} unreachable: {exc}") from exc
 
-    if not body.startswith(b"%PDF"):
-        return False
-    output_path.write_bytes(body)
-    return True
+    return bytes(body) if body.startswith(b"%PDF") else None
