@@ -165,7 +165,7 @@ class Document(TimeStampedModel):
     publication_date = models.DateField(
         null=True,
         blank=True,
-        help_text="Publication date, used to window the EJPH backfill and sync.",
+        help_text="Publication date.",
     )
 
     class Meta:
@@ -370,36 +370,3 @@ class DocumentChunk(TimeStampedModel):
         if len(content) > self._CONTENT_DISPLAY_LENGTH:
             return content[:self._CONTENT_DISPLAY_LENGTH] + "..."
         return content
-
-
-class IntakeProgress(TimeStampedModel):
-    """Progress of the automatic EJPH intake, one row per window (a backfill year or the sync)."""
-
-    class Status(models.TextChoices):
-        PENDING = "pending", "Pending"
-        COMPLETE = "complete", "Complete"
-
-    window = models.CharField(
-        max_length=32,
-        unique=True,
-        help_text="'backfill:<year>' for a backfill year, 'sync' for the weekly sync.",
-    )
-    status = models.CharField(
-        max_length=20,
-        choices=Status.choices,
-        default=Status.PENDING,
-    )
-    listed_count = models.PositiveIntegerField(
-        default=0,
-        help_text="Articles the source listed for this window on the last pass.",
-    )
-    last_run_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        app_label = "ingestion"
-        verbose_name = "intake progress"
-        verbose_name_plural = "intake progress"
-        ordering = ["window"]
-
-    def __str__(self):
-        return f"{self.window} ({self.status})"

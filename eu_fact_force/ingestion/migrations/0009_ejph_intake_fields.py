@@ -10,23 +10,6 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.CreateModel(
-            name='IntakeProgress',
-            fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('window', models.CharField(help_text="'backfill:<year>' for a backfill year, 'sync' for the weekly sync.", max_length=32, unique=True)),
-                ('status', models.CharField(choices=[('pending', 'Pending'), ('complete', 'Complete')], default='pending', max_length=20)),
-                ('listed_count', models.PositiveIntegerField(default=0, help_text='Articles the source listed for this window on the last pass.')),
-                ('last_run_at', models.DateTimeField(blank=True, null=True)),
-            ],
-            options={
-                'verbose_name': 'intake progress',
-                'verbose_name_plural': 'intake progress',
-                'ordering': ['window'],
-            },
-        ),
         migrations.AddField(
             model_name='document',
             name='license',
@@ -35,7 +18,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='document',
             name='publication_date',
-            field=models.DateField(blank=True, help_text='Publication date, used to window the EJPH backfill and sync.', null=True),
+            field=models.DateField(blank=True, help_text='Publication date.', null=True),
         ),
         migrations.AddField(
             model_name='document',

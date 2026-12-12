@@ -17,7 +17,6 @@ from tests.factories import (
     DocumentChunkFactory,
     DocumentFactory,
     IngestionRunFactory,
-    IntakeProgressFactory,
     ParsedArtifactFactory,
 )
 
@@ -260,11 +259,3 @@ class TestParsedArtifactWithoutDoclingOutput:
         )
         artifact.refresh_from_db()
         assert artifact.docling_output is None
-
-
-class TestIntakeProgress:
-    @pytest.mark.django_db
-    def test_window_is_unique(self):
-        IntakeProgressFactory(window="backfill:2025")
-        with pytest.raises(IntegrityError):
-            IntakeProgressFactory(window="backfill:2025")

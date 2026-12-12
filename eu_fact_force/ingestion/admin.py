@@ -9,7 +9,6 @@ from .models import (
     Document,
     DocumentChunk,
     IngestionRun,
-    IntakeProgress,
     ParsedArtifact,
     SourceFile,
 )
@@ -78,9 +77,3 @@ class DocumentChunkAdmin(admin.ModelAdmin):
         if len(content) > self._CONTENT_PREVIEW_LENGTH:
             return content[:self._CONTENT_PREVIEW_LENGTH] + "..."
         return content
-
-
-@admin.register(IntakeProgress)
-class IntakeProgressAdmin(admin.ModelAdmin):
-    list_display = ("window", "status", "listed_count", "last_run_at")
-    list_filter = ("status",)

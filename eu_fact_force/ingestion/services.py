@@ -115,7 +115,7 @@ def _begin_attempt(
             # The by-DOI path cannot read PubMed Central: it would settle the article without its text.
             by_hand = input_type == IngestionRun.InputType.DOI and not from_intake
             if by_hand and document.external_ids.get("intake") == "ejph":
-                raise DuplicateDOIError(f"DOI '{doi}' is handled by the EJPH import, which retries it itself.")
+                raise DuplicateDOIError(f"DOI '{doi}' is part of the EJPH seed list; run seed_db to retry it.")
             if latest.status == IngestionRun.Status.RUNNING:
                 _mark_abandoned(latest)
             _reset_document(document)
