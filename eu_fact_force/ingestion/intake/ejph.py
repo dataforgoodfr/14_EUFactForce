@@ -1,4 +1,4 @@
-"""Load the fixed list of EJPH articles (``data/seed/ejph.csv``) into the database.
+"""Load the EJPH articles of the seed list (``data/seed/articles.csv``, the rows with a year) into the database.
 
 OpenAlex gives each listed DOI its licence, PubMed Central id and PDF link; the text
 comes from ``ingest_listed_work``. Articles already ingested are skipped, so running it

@@ -27,10 +27,10 @@ Avoid having `DATABASE_URL` set in your `.env` for this step, to avoid a connect
 **2. Seed the database**
 
 ```bash
-docker compose exec app uv run --no-sync python manage.py seed_db --csv data/seed/vaccine_autism_evidence_curated.csv -e DATABASE_URL=postgresql://eu_fact_force:eu_fact_force@localhost:5432/eu_fact_force
+docker compose exec app uv run --no-sync python manage.py seed_db -e DATABASE_URL=postgresql://eu_fact_force:eu_fact_force@localhost:5432/eu_fact_force
 ```
 
-This ingests a curated set of vaccine/autism research articles (fetches PDFs and metadata from the internet). See [Seeding the database](#seeding-the-database) for other input options.
+This ingests the fixed list of about 520 open-access articles (fetches text and metadata from the internet; add `--limit 50` for a quicker start). See [Seeding the database](#seeding-the-database) for other input options.
 
 **3. Create an admin user**
 
@@ -227,24 +227,24 @@ FLAG_RETRIEVE_DEFAULT_JSON=1
 
 ## Seeding the database
 
-The `seed_db` management command populates the database with scientific articles. It loads a fixed EJPH list by default, or the input you give it.
+The `seed_db` management command populates the database with scientific articles. It loads the fixed article list by default, or the input you give it.
 
-**The EJPH seed list** (the default): 500 open-access articles listed in `data/seed/ejph.csv`.
+**The seed list** (the default): `data/seed/articles.csv`, about 520 articles. The first 500 are open-access EJPH research articles (each row has a `year` and its `license`), loaded from OpenAlex and PubMed Central; the rest are a curated set of vaccine/autism articles, fetched by DOI and `pdf_url`.
 
 ```bash
-uv run python manage.py seed_db              # all 500
+uv run python manage.py seed_db              # the whole list
 uv run python manage.py seed_db --limit 50   # the first 50 rows
 ```
 
-Re-running is safe: articles already present are skipped. It needs OpenAlex and PubMed Central to be reachable.
+Re-running is safe: articles already present are skipped, and failed or waiting ones are retried. It needs OpenAlex, PubMed Central and the PDF hosts to be reachable.
 
-**From a CSV of DOIs** (fetches PDFs from the internet):
+**From your own CSV of DOIs:**
 
 ```bash
-uv run python manage.py seed_db --csv data/seed/vaccine_autism_evidence_curated.csv
+uv run python manage.py seed_db --csv my_articles.csv
 ```
 
-The CSV must have a `doi` column. An optional `pdf_url` column can provide a direct download link. A curated list of vaccine/autism articles is included at `data/seed/vaccine_autism_evidence_curated.csv`.
+The CSV must have a `doi` column. An optional `pdf_url` column can provide a direct download link. Rows with a `year` are looked up as EJPH articles instead.
 
 **From a zip archive of pre-downloaded PDFs** (skips the download step):
 
@@ -257,7 +257,7 @@ The DOI is extracted automatically from the text of each PDF (first 3 pages). PD
 **Dry run** (preview without writing to the database):
 
 ```bash
-uv run python manage.py seed_db --csv data/seed/vaccine_autism_evidence_curated.csv --dry-run
+uv run python manage.py seed_db --dry-run
 uv run python manage.py seed_db --zip archive.zip --dry-run
 ```
 

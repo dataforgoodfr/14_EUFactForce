@@ -9,13 +9,13 @@ from eu_fact_force.ingestion.services import DuplicateDOIError, IngestionInProgr
 
 logger = logging.getLogger(__name__)
 
-EJPH_SEED = Path(__file__).resolve().parents[4] / "data/seed/ejph.csv"
+SEED = Path(__file__).resolve().parents[4] / "data/seed/articles.csv"
 
 
-def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[tuple[str, str | None]], int]:
-    """Validate and deduplicate CSV rows. Skips rows with missing or duplicate DOIs (within the CSV only — DB-level duplicates are caught later by ingest_by_doi)."""
+def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[dict], int]:
+    """Validate and deduplicate CSV rows. Skips rows with missing or duplicate DOIs (within the CSV only — DB-level duplicates are caught later by ingestion)."""
     seen_dois: set[str] = set()
-    to_ingest: list[tuple[str, str | None]] = []
+    to_ingest: list[dict] = []
     skipped_no_doi = 0
 
     for i, row in enumerate(rows, start=2):
@@ -28,17 +28,22 @@ def _parse_csv_rows(rows: list[dict], stderr_write) -> tuple[list[tuple[str, str
             stderr_write(f"Row {i}: duplicate doi '{doi}' in CSV — skipped")
             continue
         seen_dois.add(doi)
-        pdf_url = (row.get("pdf_url") or "").strip() or None
-        to_ingest.append((doi, pdf_url))
+        to_ingest.append(
+            {
+                "doi": doi,
+                "year": (row.get("year") or "").strip(),
+                "pdf_url": (row.get("pdf_url") or "").strip() or None,
+            }
+        )
 
     return to_ingest, skipped_no_doi
 
 
 class Command(BaseCommand):
-    help = "Seed the database with the fixed EJPH article list, or from a CSV of DOIs."
+    help = "Seed the database from the fixed article list, or from a CSV of DOIs."
 
     def add_arguments(self, parser):
-        parser.add_argument("--csv", help="Load this CSV of DOIs instead of the EJPH seed list.")
+        parser.add_argument("--csv", help="Load this CSV of DOIs instead of the fixed article list.")
         parser.add_argument("--limit", type=int, metavar="N", help="Load only the first N rows.")
         parser.add_argument(
             "--dry-run",
@@ -50,23 +55,7 @@ class Command(BaseCommand):
         limit = options["limit"]
         if limit is not None and limit < 1:
             raise CommandError("--limit must be at least 1.")
-        if options["csv"]:
-            self._handle_csv(options["csv"], options["dry_run"], limit)
-        else:
-            self._seed_ejph(options["dry_run"], limit)
-
-    def _seed_ejph(self, dry_run: bool, limit: int | None) -> None:
-        with open(EJPH_SEED, newline="", encoding="utf-8") as fh:
-            rows = list(csv.DictReader(fh))[:limit]
-        if dry_run:
-            self.stdout.write(f"Dry run — the first {len(rows)} article(s) of {EJPH_SEED.name} would be loaded.")
-            return
-        report = ejph.load_listed_dois(rows)
-        if report.source_unavailable:
-            self.stderr.write("A source was unreachable. Run the command again to load the rest.")
-        self.stdout.write(self.style.SUCCESS(report.summary()))
-
-    def _handle_csv(self, csv_path: str, dry_run: bool, limit: int | None) -> None:
+        csv_path = options["csv"] or SEED
         try:
             with open(csv_path, newline="", encoding="utf-8") as fh:
                 reader = csv.DictReader(fh)
@@ -78,16 +67,25 @@ class Command(BaseCommand):
 
         to_ingest, skipped_no_doi = _parse_csv_rows(rows, self.stderr.write)
 
-        if dry_run:
+        if options["dry_run"]:
             self.stdout.write(f"Dry run — {len(to_ingest)} DOI(s) would be ingested:")
-            for doi, pdf_url in to_ingest:
-                suffix = f"  (pdf_url={pdf_url})" if pdf_url else ""
-                self.stdout.write(f"  {doi}{suffix}")
+            for row in to_ingest:
+                suffix = f"  (pdf_url={row['pdf_url']})" if row["pdf_url"] else ""
+                self.stdout.write(f"  {row['doi']}{suffix}")
             if skipped_no_doi:
                 self.stdout.write(f"  ({skipped_no_doi} row(s) skipped: missing doi)")
             return
 
-        self._run_ingestion(to_ingest, skipped_no_doi)
+        # Rows with a year are EJPH articles, loaded from OpenAlex and PubMed Central; the rest go by DOI.
+        listed = [r for r in to_ingest if r["year"]]
+        by_doi = [(r["doi"], r["pdf_url"]) for r in to_ingest if not r["year"]]
+        if listed:
+            report = ejph.load_listed_dois(listed)
+            if report.source_unavailable:
+                self.stderr.write("A source was unreachable. Run the command again to load the rest.")
+            self.stdout.write(self.style.SUCCESS(report.summary()))
+        if by_doi or not listed:
+            self._run_ingestion(by_doi, skipped_no_doi)
 
     def _run_ingestion(self, to_ingest: list, skipped_no_doi: int) -> None:
         ingested = 0
