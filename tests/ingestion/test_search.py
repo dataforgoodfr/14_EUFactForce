@@ -176,6 +176,7 @@ class TestChunksContext:
                 "doi": "doi/single",
                 "title": doc.title,
                 "keywords": [],
+                "license": "",
                 "author_ids": [],
             }
         }
@@ -196,6 +197,7 @@ class TestChunksContext:
                 "doi": "doi/one",
                 "title": doc1.title,
                 "keywords": [],
+                "license": "",
                 "author_ids": [],
             },
             doc2.id: {
@@ -203,6 +205,7 @@ class TestChunksContext:
                 "doi": "doi/two",
                 "title": doc2.title,
                 "keywords": [],
+                "license": "",
                 "author_ids": [],
             },
         }

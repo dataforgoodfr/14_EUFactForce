@@ -147,6 +147,22 @@ class Document(TimeStampedModel):
         related_name="documents",
     )
 
+    class TextSource(models.TextChoices):
+        PDF = "pdf", "PDF"
+        PMC_XML = "pmc_xml", "PubMed Central XML"
+
+    license = models.CharField(
+        max_length=128,
+        blank=True,
+        help_text="Licence the text is published under (e.g. cc-by), as reported by the source.",
+    )
+    text_source = models.CharField(
+        max_length=20,
+        choices=TextSource.choices,
+        blank=True,
+        help_text="Where the stored text came from; empty for metadata-only documents.",
+    )
+
     class Meta:
         app_label = "ingestion"
         verbose_name = "document"
@@ -159,6 +175,10 @@ class Document(TimeStampedModel):
                 name="unique_document_doi_when_nonempty",
             )
         ]
+
+    def latest_run(self) -> "IngestionRun | None":
+        """The most recent ingestion attempt, or None for a document with no run history."""
+        return self.ingestion_runs.order_by("-created_at", "-id").first()
 
     def __str__(self):
         if len(self.title) > self._TITLE_DISPLAY_LENGTH:
@@ -173,6 +193,7 @@ class IngestionRun(TimeStampedModel):
         RUNNING = "running", "Running"
         SUCCESS = "success", "Success"
         FAILED = "failed", "Failed"
+        WAITING = "waiting", "Waiting"
 
     class Stage(models.TextChoices):
         ACQUIRE = "acquire", "Acquire"
@@ -289,7 +310,9 @@ class ParsedArtifact(TimeStampedModel):
         related_name="parsed_artifact",
     )
     docling_output = models.JSONField(
-        help_text="Raw Docling JSON output.",
+        null=True,
+        blank=True,
+        help_text="Raw Docling JSON output; empty when the text came from structured XML.",
     )
     postprocessed_text = models.TextField(
         help_text="Text after postprocessing pipeline.",

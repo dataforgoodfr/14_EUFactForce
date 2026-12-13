@@ -16,3 +16,4 @@ def unpaywall_email(monkeypatch):
     # A placeholder is enough during replay; the real value is needed only when recording.
     if not os.environ.get("UNPAYWALL_EMAIL"):
         monkeypatch.setenv("UNPAYWALL_EMAIL", "test@example.com")
+

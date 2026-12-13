@@ -2,7 +2,7 @@ import logging
 import os
 from abc import ABC, abstractmethod
 
-import requests
+from eu_fact_force.ingestion.intake.open_access_pdf import fetch_public_pdf
 
 
 def doi_to_id(doi: str) -> str:
@@ -35,12 +35,7 @@ class MetadataParser(ABC):
 
     def _fetch_pdf_content(self, url: str) -> bytes | None:
         """Fetch URL and return content if it is a valid PDF, else None."""
-        response = requests.get(url, timeout=30)
-        response.raise_for_status()
-        if not response.content.startswith(b"%PDF"):
-            self.logger.warning(f"Content at {url} is not a valid PDF (possibly a paywall page).")
-            return None
-        return response.content
+        return fetch_public_pdf(url)
 
     def _is_better_than_existing(self, path: str, content: bytes) -> bool:
         """Return True if content should replace the file at path (larger or file absent)."""

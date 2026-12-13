@@ -27,10 +27,10 @@ Avoid having `DATABASE_URL` set in your `.env` for this step, to avoid a connect
 **2. Seed the database**
 
 ```bash
-docker compose exec app uv run --no-sync python manage.py seed_db --csv data/seed/vaccine_autism_evidence_curated.csv -e DATABASE_URL=postgresql://eu_fact_force:eu_fact_force@localhost:5432/eu_fact_force
+docker compose exec app uv run --no-sync python manage.py seed_db -e DATABASE_URL=postgresql://eu_fact_force:eu_fact_force@localhost:5432/eu_fact_force
 ```
 
-This ingests a curated set of vaccine/autism research articles (fetches PDFs and metadata from the internet). See [Seeding the database](#seeding-the-database) for other input options.
+This ingests the fixed list of about 520 open-access articles (fetches text and metadata from the internet; add `--limit 50` for a quicker start). See [Seeding the database](#seeding-the-database) for other input options.
 
 **3. Create an admin user**
 
@@ -227,15 +227,24 @@ FLAG_RETRIEVE_DEFAULT_JSON=1
 
 ## Seeding the database
 
-The `seed_db` management command populates the database with scientific articles. It supports two input modes.
+The `seed_db` management command populates the database with scientific articles. It loads the fixed article list by default, or the input you give it.
 
-**From a CSV of DOIs** (fetches PDFs from the internet):
+**The seed list** (the default): `data/seed/articles.csv`, about 520 articles. The first 500 are open-access EJPH research articles; the rest are a curated set of vaccine/autism articles. Each row has a `doi` and, optionally, a `pdf_url`.
 
 ```bash
-uv run python manage.py seed_db --csv data/seed/vaccine_autism_evidence_curated.csv
+uv run python manage.py seed_db              # the whole list
+uv run python manage.py seed_db --limit 50   # the first 50 rows
 ```
 
-The CSV must have a `doi` column. An optional `pdf_url` column can provide a direct download link. A curated list of vaccine/autism articles is included at `data/seed/vaccine_autism_evidence_curated.csv`.
+For each DOI the text comes from PubMed Central when PubMed lists a copy there, else from a PDF (the `pdf_url` or an open-access source), else the article is stored with its metadata only. Re-running is safe: articles already present are skipped, and failed or waiting ones are retried. It needs PubMed, PubMed Central and the PDF hosts to be reachable, and the full list takes a while (several requests per article).
+
+**From your own CSV of DOIs:**
+
+```bash
+uv run python manage.py seed_db --csv my_articles.csv
+```
+
+The CSV must have a `doi` column. An optional `pdf_url` column can provide a direct download link.
 
 **From a zip archive of pre-downloaded PDFs** (skips the download step):
 
@@ -248,8 +257,17 @@ The DOI is extracted automatically from the text of each PDF (first 3 pages). PD
 **Dry run** (preview without writing to the database):
 
 ```bash
-uv run python manage.py seed_db --csv data/seed/vaccine_autism_evidence_curated.csv --dry-run
+uv run python manage.py seed_db --dry-run
 uv run python manage.py seed_db --zip archive.zip --dry-run
 ```
 
 Duplicate DOIs (already in the database or repeated in the input) are skipped and reported without causing the command to fail.
+
+## Notes on ingestion
+
+A source that is down leaves the affected articles `waiting` (not failed); run `seed_db` again to retry them and any failed ones. Each article's licence is stored with it (filter by licence in the Django admin to list or remove a set).
+
+- `CONTACT_EMAIL` is optional. When set, it is sent to NCBI so they can contact you; nothing is sent when it is unset.
+- Each DOI is locked with a Postgres advisory lock to avoid ingesting an article twice. This needs a direct database connection, not a transaction-level connection pooler.
+- Failed ingestions are retried automatically the next time the same DOI is submitted, from the seed command, the web form or a PDF upload.
+- PDFs are only fetched from public https addresses and are capped at 50 MB.

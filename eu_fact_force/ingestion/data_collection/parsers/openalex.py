@@ -24,11 +24,18 @@ class OpenAlexMetadataParser(MetadataParser):
             self._cache[doi] = response.json()
         return self._cache[doi]
 
+    @staticmethod
+    def _normalize_orcid(orcid):
+        """OpenAlex returns ORCIDs as URLs; store the bare 19-char identifier (as PubMed does)."""
+        if not orcid:
+            return None
+        return orcid.replace("https://orcid.org/", "").replace("http://orcid.org/", "")
+
     def _get_authors(self, doc):
         return [
             {
                 "name": a.get("raw_author_name"),
-                "orcid": (a.get("author") or {}).get("orcid"),
+                "orcid": self._normalize_orcid((a.get("author") or {}).get("orcid")),
             }
             for a in doc.get("authorships", [])
             if a.get("raw_author_name")

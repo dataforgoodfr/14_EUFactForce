@@ -5,7 +5,13 @@ See the pages on <url>/admin
 
 from django.contrib import admin
 
-from .models import Document, DocumentChunk, IngestionRun, ParsedArtifact, SourceFile
+from .models import (
+    Document,
+    DocumentChunk,
+    IngestionRun,
+    ParsedArtifact,
+    SourceFile,
+)
 
 
 @admin.register(SourceFile)
@@ -17,7 +23,16 @@ class SourceFileAdmin(admin.ModelAdmin):
 
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ("id", "title", "doi", "source_file", "created_at")
+    list_display = (
+        "id",
+        "title",
+        "doi",
+        "text_source",
+        "license",
+        "source_file",
+        "created_at",
+    )
+    list_filter = ("license", "text_source")
     search_fields = ("title", "doi")
     raw_id_fields = ("source_file",)
 
