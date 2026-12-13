@@ -236,7 +236,7 @@ uv run python manage.py seed_db              # the whole list
 uv run python manage.py seed_db --limit 50   # the first 50 rows
 ```
 
-For each DOI the text comes from PubMed Central when OpenAlex lists a copy there, else from a PDF (the `pdf_url` or an open-access source), else the article is stored with its metadata only. Re-running is safe: articles already present are skipped, and failed or waiting ones are retried. It needs OpenAlex, PubMed Central and the PDF hosts to be reachable, and the full list takes a while (several requests per article).
+For each DOI the text comes from PubMed Central when PubMed lists a copy there, else from a PDF (the `pdf_url` or an open-access source), else the article is stored with its metadata only. Re-running is safe: articles already present are skipped, and failed or waiting ones are retried. It needs PubMed, PubMed Central and the PDF hosts to be reachable, and the full list takes a while (several requests per article).
 
 **From your own CSV of DOIs:**
 
