@@ -1,18 +1,24 @@
 """NCBI E-utilities client for PubMed Central full text."""
 
+import os
 import time
 
 import requests
 
-from eu_fact_force.ingestion.intake.config import TOOL_NAME, contact_email
 from eu_fact_force.ingestion.intake.errors import NETWORK_ERRORS, SourceUnavailableError, raise_if_unavailable
 
 EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+TOOL_NAME = "eu-fact-force"
 MIN_INTERVAL = 0.35
 TIMEOUT = 30
 
 _last_request = 0.0
 _sleep = time.sleep
+
+
+def contact_email() -> str | None:
+    """Optional contact address sent to NCBI; never hardcoded, omitted when unset."""
+    return os.environ.get("CONTACT_EMAIL", "").strip() or None
 
 
 def _wait_turn() -> None:
