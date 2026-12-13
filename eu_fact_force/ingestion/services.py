@@ -12,7 +12,7 @@ from defusedxml.common import DefusedXmlException
 from django.db import transaction
 
 from eu_fact_force.ingestion.data_collection.collector import fetch_all
-from eu_fact_force.ingestion.data_collection.parsers import OPENALEX, PARSERS
+from eu_fact_force.ingestion.data_collection.parsers import PARSERS
 from eu_fact_force.ingestion.data_collection.parsers.base import doi_to_id
 from eu_fact_force.ingestion.chunking import split_into_paragraph_chunks
 from eu_fact_force.ingestion.embedding import add_embeddings
@@ -54,7 +54,7 @@ def hash_doi(doi: str) -> str:
 def ingest_by_doi(doi: str, pdf_url: str | None = None) -> IngestionRun:
     """
     Ingest a document by DOI. Fetches metadata, then the text: first the PubMed Central
-    copy when OpenAlex knows one, else a PDF (from ``pdf_url`` or the open-access
+    copy when PubMed knows one, else a PDF (from ``pdf_url`` or the open-access
     sources), else the document stays metadata-only.
 
     Raises DuplicateDOIError if the DOI was already ingested (its latest run succeeded).
@@ -66,12 +66,11 @@ def ingest_by_doi(doi: str, pdf_url: str | None = None) -> IngestionRun:
         document, run = _begin_attempt(doi, IngestionRun.InputType.DOI, doi)
         try:
             metadata = _acquire_metadata(doi, document, run)
-            open_access = OPENALEX.get_open_access(doi)
-            document.license = open_access["license"]
-            document.save(update_fields=["license"])
-            text = _fetch_structured_text(open_access["pmcid"])
+            if metadata.get("status") == "retracted":
+                return _finish(run, IngestionRun.SuccessKind.METADATA_ONLY)  # keep the record, no text
+            text = _fetch_structured_text(metadata.get("pmcid"))
             if text is not None:
-                return _complete_from_text(open_access["pmcid"], document, run, metadata, text)
+                return _complete_from_text(metadata["pmcid"], document, run, metadata, text)
             return _complete_from_pdf(doi, _download_pdf(doi, pdf_url), document, run, metadata)
         except Exception as exc:
             _record_failure(run, exc)
@@ -202,7 +201,7 @@ def _complete_from_text(
         parser_config={"parser": "jats", "source": "ncbi-pmc-efetch", "pmcid": pmcid},
     )
     document.text_source = Document.TextSource.PMC_XML
-    document.license = document.license or text.license
+    document.license = text.license
     document.save(update_fields=["text_source", "license"])
     _chunk_and_embed(document, split_into_paragraph_chunks(text.text), run)
     return _finish(run, IngestionRun.SuccessKind.FULL)

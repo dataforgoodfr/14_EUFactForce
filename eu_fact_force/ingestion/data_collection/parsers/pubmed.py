@@ -1,6 +1,5 @@
-import xml.etree.ElementTree as ET
-
 import requests
+from defusedxml import ElementTree as ET
 from eu_fact_force.ingestion.data_collection.parsers.base import MetadataParser
 
 
@@ -154,6 +153,7 @@ class PubMedMetadataParser(MetadataParser):
             "document type": doc_type,
             "document subtypes": doc_subtypes,
             "open access": self.pmcid is not None,
+            "pmcid": self.pmcid,
             "language": article.findtext("Language"),
             "cited by count": None,
             "abstract": self._get_abstract(article),

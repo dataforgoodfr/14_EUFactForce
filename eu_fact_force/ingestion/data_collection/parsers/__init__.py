@@ -5,11 +5,9 @@ from eu_fact_force.ingestion.data_collection.parsers.openalex import OpenAlexMet
 from eu_fact_force.ingestion.data_collection.parsers.pubmed import PubMedMetadataParser
 from eu_fact_force.ingestion.data_collection.parsers.unpaywall import UnpaywallMetadataParser
 
-OPENALEX = OpenAlexMetadataParser()  # shared, so its per-DOI cache serves fetch_all and get_open_access
-
 PARSERS = [
     CrossrefMetadataParser(),
-    OPENALEX,
+    OpenAlexMetadataParser(),
     PubMedMetadataParser(),
     HALMetadataParser(),
     ArxivMetadataParser(),

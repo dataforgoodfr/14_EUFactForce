@@ -17,10 +17,3 @@ def unpaywall_email(monkeypatch):
     if not os.environ.get("UNPAYWALL_EMAIL"):
         monkeypatch.setenv("UNPAYWALL_EMAIL", "test@example.com")
 
-
-@pytest.fixture(autouse=True)
-def no_openalex_lookup(monkeypatch):
-    # ingest_by_doi asks OpenAlex for the PubMed Central id; keep tests offline.
-    from eu_fact_force.ingestion.data_collection.parsers import OPENALEX
-
-    monkeypatch.setattr(OPENALEX, "get_open_access", lambda doi: {"pmcid": None, "license": ""})
